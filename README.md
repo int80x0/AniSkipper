@@ -1,10 +1,8 @@
 # AniSkipper
 
-<img src="assets/aniskipper-logo.png" alt="AniSkipper logo" width="184" height="184" />
-
 Skip an opening in an HTML5 video with a player button, configurable keyboard shortcut, or the extension popup. AniSkipper runs only on sites you enable. It does not collect or transmit your viewing activity.
 
-![AniSkipper popup demo](assets/showcase-popup.gif)
+![AniSkipper 1.4.1 popup showing the detected player and position setting](assets/aniskipper-popup-1.4.1.gif)
 
 ## Use
 
