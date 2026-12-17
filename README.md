@@ -1,55 +1,33 @@
 # AniSkipper
 
-Lightweight browser extension to skip anime openings in one click.
+Skip an opening in an HTML5 video with a player button, configurable keyboard shortcut, or the extension popup. AniSkipper runs only on sites you enable. It does not collect or transmit your viewing activity.
 
-## Showcase
-![AniSkipper Popup Showcase](assets/showcase-popup.gif)
+![AniSkipper popup demo](assets/showcase-popup.gif)
 
-## Features
-- Floating skip button directly inside the video player
-- Custom skip duration
-- Configurable hotkey
-- Allowed-site list (manual entry or add current page)
-- Player button position switch (left/right)
-- Automatic UI language:
-  - German browser -> German UI
-  - English browser or any other language -> English UI
-- Supports Firefox and Chromium-based browsers (Chrome, Opera, etc.)
+## Use
 
-## Install
-### From GitHub Releases (recommended)
-#### Firefox
-1. Open this file in Firefox: [AniSkipper Firefox (latest)](https://github.com/int80x0/AniSkipper/releases/download/aniskipper-latest/AniSkipper-firefox-latest.xpi)
-2. Confirm the install prompt.
-3. If Firefox refuses the file as unsigned/corrupt, use the temporary install method below.
+1. Open AniSkipper from your browser toolbar and select **Add current page**, or enter an HTTP(S) address manually.
+2. Approve access to that site in the browser prompt and reload the page. After upgrading from 1.2, previously saved sites may need approval again.
+3. Choose the skip duration, keyboard shortcut, and button position. Then click the player button, use the shortcut, or click **Skip now** in the popup.
 
-#### Chrome / Opera / Edge
-1. Download: [AniSkipper Chromium (latest)](https://github.com/int80x0/AniSkipper/releases/download/aniskipper-latest/AniSkipper-chrome-latest.zip)
-2. Open your extension page:
-   - Chrome: `chrome://extensions`
-   - Opera: `opera://extensions`
-   - Edge: `edge://extensions`
-3. Enable Developer Mode.
-4. Drag and drop the ZIP into the extension page.
-5. If drag and drop is blocked, unzip and use `Load unpacked`.
+A rule for `https://example.com/show` covers that path and its subpaths, not the rest of the site. Browser prompts grant access at host level, and the extension applies the narrower path rule itself. For a cross-origin embedded player, also allow its address. Removing the last rule for a host/protocol revokes its extension access.
 
-### Temporary local install (dev)
-#### Firefox
-1. Open `about:debugging#/runtime/this-firefox`
-2. Click `Load Temporary Add-on`
-3. Select `AniSkipper/manifest.json`
+## Install a development build
 
-## Build
+- **Firefox desktop:** open `about:debugging#/runtime/this-firefox`, choose **Load Temporary Add-on**, and select `manifest.json` or the XPI. An unsigned XPI is not a permanent install.
+- **Chrome/Chromium:** extract the Chrome ZIP, open `chrome://extensions`, enable **Developer mode**, and choose **Load unpacked**. Select the folder containing `manifest.json`.
+
+## Build and test
+
+Run from the repository root with PowerShell 7 and Node.js 22+:
+
 ```powershell
-.\AniSkipper\build-xpi.ps1
-.\AniSkipper\build-chrome.ps1
+node --test
+./build-xpi.ps1
+./build-chrome.ps1
+./verify-packages.ps1 -FirefoxLint
 ```
 
-Build outputs:
-- `dist/AniSkipper-firefox-<version>.xpi`
-- `dist/AniSkipper-chrome-<version>.zip`
+The versioned Firefox XPI and Chrome ZIP are created in `dist/`. The extension has no runtime dependencies. CI checks both archive layouts and runs Mozilla's linter on the actual Firefox package.
 
-## Usage
-1. Open the popup and allow your current page
-2. Set skip seconds, hotkey, and button side
-3. Skip with the player button or your hotkey
+See the [privacy policy](PRIVACY.md) and [store checklist](STORE-RELEASE.md) for submission preparation. A commit to the main branch does not publish to either store.

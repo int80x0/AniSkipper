@@ -30,7 +30,9 @@
   let isControlHovered = false;
 
   const trackedVideos = new WeakSet();
-  const control = buildControl();
+  let control = null;
+  let observer = null;
+  let permissionGeneration = 0;
 
   function t(key, substitutions) {
     const message =
@@ -39,7 +41,7 @@
   }
 
   function clampSkipSeconds(value) {
-    const parsed = Number(value);
+    const parsed = value === null || (typeof value === "string" && !value.trim()) ? NaN : Number(value);
     if (!Number.isFinite(parsed)) {
       return DEFAULT_SKIP_SECONDS;
     }
@@ -57,7 +59,7 @@
     if (path === "/") {
       return "/";
     }
-    return path.replace(/\/+$/, "");
+    return path.replace(/\/+$/, "") || "/";
   }
 
   function canonicalizeSiteRule(rawValue, forceRoot = false) {
@@ -138,21 +140,26 @@
     return false;
   }
 
-  async function runtimeSendMessage(message) {
-    const maybePromise = api.runtime.sendMessage(message);
-    if (maybePromise && typeof maybePromise.then === "function") {
-      return maybePromise;
+  // Firefox uses promises; Chrome callbacks work even without promise support.
+  // Pick one API form before making the call so an operation is never sent twice.
+  function callApi(target, method, ...args) {
+    if (globalThis.browser) {
+      return target[method](...args);
     }
     return new Promise((resolve, reject) => {
-      api.runtime.sendMessage(message, (response) => {
-        const runtimeError = api.runtime?.lastError;
-        if (runtimeError) {
-          reject(new Error(runtimeError.message));
-          return;
+      target[method](...args, (result) => {
+        const error = api.runtime.lastError;
+        if (error) {
+          reject(new Error(error.message));
+        } else {
+          resolve(result);
         }
-        resolve(response);
       });
     });
+  }
+
+  function runtimeSendMessage(message) {
+    return callApi(api.runtime, "sendMessage", message);
   }
 
   function parseHotkey(rawValue) {
@@ -245,7 +252,7 @@
     if (target.matches("input, textarea, select")) {
       return true;
     }
-    return Boolean(target.closest("[contenteditable=''], [contenteditable='true']"));
+    return target.isContentEditable === true;
   }
 
   function isPointInsideVideo(video, x, y) {
@@ -281,48 +288,64 @@
 
   function scoreVideo(video) {
     const rect = video.getBoundingClientRect();
-    const areaScore = Math.max(0, rect.width * rect.height);
-    const playingScore = video.paused ? 0 : 500000;
-    const visibleScore = isVisible(video) ? 100000 : 0;
-    return areaScore + playingScore + visibleScore;
+    const width = Math.max(0, Math.min(rect.right, window.innerWidth) - Math.max(rect.left, 0));
+    const height = Math.max(0, Math.min(rect.bottom, window.innerHeight) - Math.max(rect.top, 0));
+    // Prefer a playing video, then the rendered area inside this frame.
+    return (!video.paused && !video.ended ? 1 : 0) + Math.min(width * height, 1_000_000_000) / 2_000_000_000;
   }
 
-  function pickPrimaryVideo() {
-    const videos = findVideos();
-    if (videos.length === 0) {
+  function seekTarget(video, seconds) {
+    const currentTime = video.currentTime;
+    if (!Number.isFinite(currentTime) || !video.readyState || video.ended) {
       return null;
     }
 
-    let bestVideo = videos[0];
-    let bestScore = scoreVideo(bestVideo);
-
-    for (let i = 1; i < videos.length; i += 1) {
-      const nextScore = scoreVideo(videos[i]);
-      if (nextScore > bestScore) {
-        bestScore = nextScore;
-        bestVideo = videos[i];
+    const requested = currentTime + clampSkipSeconds(seconds);
+    const durationLimit = Number.isFinite(video.duration) ? Math.max(0, video.duration - 0.25) : Infinity;
+    let target = Math.min(requested, durationLimit);
+    const ranges = video.seekable;
+    if (ranges?.length) {
+      target = -Infinity;
+      for (let i = 0; i < ranges.length; i += 1) {
+        const end = Math.min(requested, durationLimit, ranges.end(i));
+        if (end >= ranges.start(i)) {
+          target = Math.max(target, end);
+        }
       }
+    } else if (!Number.isFinite(video.duration)) {
+      return null;
     }
 
-    return bestVideo;
+    return target > currentTime + 0.05 ? target : null;
+  }
+
+  function pickPrimaryVideo(seconds = skipSeconds) {
+    let best = null;
+    for (const video of findVideos()) {
+      if (!isVisible(video) || seekTarget(video, seconds) === null) {
+        continue;
+      }
+      const score = scoreVideo(video);
+      if (!best || score > best.score) {
+        best = { video, score };
+      }
+    }
+    return best;
   }
 
   function skipVideo(video, seconds) {
-    if (!video || !Number.isFinite(video.currentTime)) {
-      return false;
+    const target = seekTarget(video, seconds);
+    if (target === null) {
+      return 0;
     }
 
-    const safeSeconds = clampSkipSeconds(seconds);
-    const rawTarget = video.currentTime + safeSeconds;
-    const maxTarget = Number.isFinite(video.duration) ? Math.max(0, video.duration - 0.25) : rawTarget;
-    const nextTime = Math.min(rawTarget, maxTarget);
-
-    if (nextTime <= video.currentTime + 0.05) {
-      return false;
+    const before = video.currentTime;
+    try {
+      video.currentTime = target;
+      return Math.max(0, video.currentTime - before);
+    } catch (_error) {
+      return 0;
     }
-
-    video.currentTime = nextTime;
-    return true;
   }
 
   function handleVideoActivity(video, visibleMs = CONTROL_ACTIVE_MS) {
@@ -385,27 +408,30 @@
     );
   }
 
-  function skipPrimaryVideo(customSeconds) {
-    if (!siteAllowed) {
-      return false;
+  async function skipPrimaryVideo(customSeconds, overlayVideo = null) {
+    const allowed = await refreshPermissionState();
+    if (!allowed) {
+      return { ok: false, error: t("errorSiteNotEnabled") };
     }
 
-    const video = pickPrimaryVideo();
-    if (!video) {
+    const seconds = clampSkipSeconds(customSeconds ?? skipSeconds);
+    const selected = overlayVideo
+      ? (overlayVideo.isConnected && isVisible(overlayVideo) ? { video: overlayVideo } : null)
+      : pickPrimaryVideo(seconds);
+    if (!selected) {
       showNotice(t("noticeNoVideoPlayer"));
-      return false;
+      return { ok: false, error: t("errorNoMatchingPlayer") };
     }
 
-    const secondsToSkip = clampSkipSeconds(customSeconds ?? skipSeconds);
-    const didSkip = skipVideo(video, secondsToSkip);
-    if (!didSkip) {
+    const skippedSeconds = skipVideo(selected.video, seconds);
+    if (!skippedSeconds) {
       showNotice(t("noticeSkipNotPossible"));
-      return false;
+      return { ok: false, error: t("noticeSkipNotPossible") };
     }
 
-    showNotice(t("noticeOpeningSkipped", formatMmSs(secondsToSkip)));
-    handleVideoActivity(video, 2100);
-    return true;
+    showNotice(t("noticeOpeningSkipped", formatMmSs(Math.max(1, Math.round(skippedSeconds)))));
+    handleVideoActivity(selected.video, 2100);
+    return { ok: true, skippedSeconds };
   }
 
   function buildControl() {
@@ -439,7 +465,7 @@
 
     const button = document.createElement("button");
     button.type = "button";
-    button.textContent = `Skip +${formatMmSs(skipSeconds)}`;
+    button.textContent = t("overlaySkip", formatMmSs(skipSeconds));
     button.style.cssText = [
       "display:flex",
       "align-items:center",
@@ -457,8 +483,10 @@
       "box-shadow:0 1px 0 rgba(255,255,255,0.38) inset",
       "pointer-events:auto"
     ].join(";");
-    button.addEventListener("click", () => {
-      skipPrimaryVideo(skipSeconds);
+    button.addEventListener("click", (event) => {
+      if (event.isTrusted && activeVideo) {
+        void skipPrimaryVideo(skipSeconds, activeVideo).catch(() => {});
+      }
     });
 
     const hint = document.createElement("div");
@@ -493,7 +521,6 @@
       hideControlSoon(80);
     });
 
-    document.documentElement.appendChild(root);
     return { root, button, hint };
   }
 
@@ -556,8 +583,14 @@
     }
 
     ensureControlParent(video);
-    control.button.textContent = `Skip +${formatMmSs(skipSeconds)}`;
-    control.hint.textContent = serializeHotkey(hotkey).replace("+Key", "+");
+    const buttonLabel = t("overlaySkip", formatMmSs(skipSeconds));
+    if (control.button.textContent !== buttonLabel) {
+      control.button.textContent = buttonLabel;
+    }
+    const hotkeyLabel = serializeHotkey(hotkey).replace("+Key", "+");
+    if (!noticeTimer && control.hint.textContent !== hotkeyLabel) {
+      control.hint.textContent = hotkeyLabel;
+    }
 
     const fullscreenElement = document.fullscreenElement;
     const inFullscreen =
@@ -594,12 +627,16 @@
   }
 
   function applyControlVisibility() {
+    if (!control) {
+      return;
+    }
     const hasActiveVisibleVideo = Boolean(siteAllowed && activeVideo && isVisible(activeVideo));
     if (!hasActiveVisibleVideo) {
       control.root.style.display = "none";
       control.root.style.opacity = "0";
       control.root.style.transform = "translateY(6px)";
       control.root.style.pointerEvents = "none";
+      control.button.tabIndex = -1;
       return;
     }
 
@@ -608,67 +645,95 @@
     control.root.style.opacity = shouldShow ? "1" : "0";
     control.root.style.transform = shouldShow ? "translateY(0)" : "translateY(6px)";
     control.root.style.pointerEvents = shouldShow ? "auto" : "none";
+    control.button.tabIndex = shouldShow ? 0 : -1;
+    control.button.style.pointerEvents = shouldShow ? "auto" : "none";
   }
 
   function showNotice(text) {
+    if (!control) {
+      return;
+    }
     control.hint.textContent = text;
     showControlFor(2200);
     if (noticeTimer) {
       clearTimeout(noticeTimer);
     }
     noticeTimer = setTimeout(() => {
+      noticeTimer = null;
       control.hint.textContent = serializeHotkey(hotkey).replace("+Key", "+");
     }, 1900);
   }
 
   function applyPermissionState(nextAllowed) {
-    siteAllowed = Boolean(nextAllowed);
-    if (!siteAllowed) {
+    if (siteAllowed === nextAllowed) {
+      return;
+    }
+    siteAllowed = nextAllowed;
+    if (siteAllowed) {
+      observer ??= new MutationObserver(queueScan);
+      observer.observe(document.documentElement, { childList: true, subtree: true });
+      queueScan();
+    } else {
+      observer?.disconnect();
       activeVideo = null;
       controlVisibleUntil = 0;
+      isControlHovered = false;
+      clearVisibilityTimer();
+      clearTimeout(noticeTimer);
+      noticeTimer = null;
+      control?.root.remove();
       applyControlVisibility();
     }
   }
 
   async function refreshPermissionState() {
+    const generation = permissionGeneration;
+    let allowed = false;
     try {
       const response = await runtimeSendMessage({ type: "ANISKIPPER_IS_SITE_ALLOWED" });
-      if (response && typeof response.allowed === "boolean") {
-        applyPermissionState(response.allowed);
-        return;
+      allowed = response?.ok === true && response.allowed === true;
+      // Verify the exact current route synchronously in the top-level document.
+      if (allowed && window === window.top) {
+        allowed = isCurrentUrlAllowed();
       }
     } catch (_error) {
+      // Never use an embedded frame URL as the top-level allowlist authority.
     }
+    if (generation !== permissionGeneration) {
+      return false;
+    }
+    applyPermissionState(allowed);
+    return allowed;
+  }
 
-    applyPermissionState(isCurrentUrlAllowed());
+  function invalidatePermission() {
+    permissionGeneration += 1;
+    applyPermissionState(false);
+    return refreshPermissionState();
   }
 
   function refreshControl() {
     if (!siteAllowed) {
+      return;
+    }
+
+    findVideos().forEach(ensureVideoListeners);
+    const primaryVideo = pickPrimaryVideo()?.video;
+    if (!primaryVideo) {
       activeVideo = null;
       controlVisibleUntil = 0;
       applyControlVisibility();
       return;
     }
 
-    const videos = findVideos();
-    videos.forEach(ensureVideoListeners);
-
-    const primaryVideo = pickPrimaryVideo();
-    if (!primaryVideo || !isVisible(primaryVideo)) {
-      activeVideo = null;
-      controlVisibleUntil = 0;
-      applyControlVisibility();
-      return;
-    }
-
+    control ??= buildControl();
     activeVideo = primaryVideo;
     updateControlPosition(primaryVideo);
     applyControlVisibility();
   }
 
   function queueScan() {
-    if (scanScheduled) {
+    if (!siteAllowed || scanScheduled) {
       return;
     }
     scanScheduled = true;
@@ -679,14 +744,7 @@
   }
 
   async function storageGet(keys) {
-    if (!api.storage?.local) {
-      return {};
-    }
-    const maybePromise = api.storage.local.get(keys);
-    if (maybePromise && typeof maybePromise.then === "function") {
-      return maybePromise;
-    }
-    return new Promise((resolve) => api.storage.local.get(keys, resolve));
+    return (await callApi(api.storage.local, "get", keys)) ?? {};
   }
 
   async function loadSettings() {
@@ -716,9 +774,7 @@
     if (message.overlaySide !== undefined) {
       overlaySide = normalizeOverlaySide(message.overlaySide);
     }
-    refreshPermissionState().then(() => {
-      queueScan();
-    });
+    void invalidatePermission();
   }
 
   function onRuntimeMessage(message, _sender, sendResponse) {
@@ -726,69 +782,48 @@
       return;
     }
 
-    if (message.type === "ANISKIPPER_SKIP") {
-      (async () => {
-        await refreshPermissionState();
-        if (!siteAllowed) {
-          if (typeof sendResponse === "function") {
-            sendResponse({
-              ok: false,
-              error: t("errorSiteNotEnabled")
-            });
-          }
-          return;
-        }
-
-        const didSkip = skipPrimaryVideo(message.seconds);
-        if (typeof sendResponse === "function") {
-          sendResponse({
-            ok: didSkip,
-            error: didSkip ? undefined : t("errorNoMatchingPlayer")
-          });
-        }
-      })();
-      return true;
-    }
-
-    if (message.type === "ANISKIPPER_UPDATE_SETTINGS") {
-      applySettingsFromMessage(message);
-      if (typeof sendResponse === "function") {
+    let request;
+    switch (message.type) {
+      case "ANISKIPPER_SKIP":
+        request = skipPrimaryVideo(message.seconds);
+        break;
+      case "ANISKIPPER_UPDATE_SETTINGS":
+        applySettingsFromMessage(message);
         sendResponse({ ok: true });
-      }
-      return true;
+        return;
+      case "ANISKIPPER_REFRESH_PERMISSION":
+      case "ANISKIPPER_INVALIDATE_PERMISSION":
+        request = invalidatePermission().then(() => ({ ok: true }));
+        break;
+      case "ANISKIPPER_PING":
+        request = refreshPermissionState().then((allowed) => {
+          const player = allowed && pickPrimaryVideo(clampSkipSeconds(message.seconds ?? skipSeconds));
+          return { ok: true, hasVideo: Boolean(player), playerScore: player ? player.score : 0, siteAllowed: allowed };
+        });
+        break;
+      default:
+        return;
     }
-
-    if (message.type === "ANISKIPPER_PING") {
-      (async () => {
-        await refreshPermissionState();
-        if (typeof sendResponse === "function") {
-          sendResponse({
-            ok: true,
-            hasVideo: siteAllowed ? findVideos().length > 0 : false,
-            siteAllowed,
-            skipSeconds,
-            hotkey: serializeHotkey(hotkey)
-          });
-        }
-      })();
-      return true;
-    }
+    request.then(sendResponse, () => sendResponse({ ok: false, error: t("errorNoMatchingPlayer") }));
+    return true;
   }
 
   function onKeyDown(event) {
-    if (!siteAllowed) {
+    if (!siteAllowed || !event.isTrusted || event.defaultPrevented || event.repeat || event.isComposing || !eventMatchesHotkey(event)) {
       return;
     }
-    if (!eventMatchesHotkey(event)) {
-      return;
-    }
-    if (isEditableTarget(event.target)) {
+    if (isEditableTarget(event.composedPath?.()[0] ?? event.target) || !pickPrimaryVideo()) {
       return;
     }
 
+    // In a same-document navigation the background event can still be queued.
+    if (window === window.top && !isCurrentUrlAllowed()) {
+      void invalidatePermission();
+      return;
+    }
     event.preventDefault();
     event.stopPropagation();
-    skipPrimaryVideo(skipSeconds);
+    void skipPrimaryVideo(skipSeconds).catch(() => {});
   }
 
   function onDocumentMouseMove(event) {
@@ -837,12 +872,6 @@
       }
     });
 
-    const observer = new MutationObserver(queueScan);
-    observer.observe(document.documentElement, {
-      childList: true,
-      subtree: true
-    });
-
     if (api.runtime?.onMessage?.addListener) {
       api.runtime.onMessage.addListener(onRuntimeMessage);
     }
@@ -863,9 +892,7 @@
         }
         if (Object.prototype.hasOwnProperty.call(changes, STORAGE_KEYS.allowedSites)) {
           allowedSites = dedupeSiteRules(changes[STORAGE_KEYS.allowedSites].newValue);
-          refreshPermissionState().then(() => {
-            queueScan();
-          });
+          void invalidatePermission();
           changed = true;
         }
         if (Object.prototype.hasOwnProperty.call(changes, STORAGE_KEYS.overlaySide)) {
@@ -879,5 +906,5 @@
     }
   }
 
-  start();
+  start().catch(() => {});
 })();

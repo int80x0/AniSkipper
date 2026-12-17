@@ -216,6 +216,7 @@ select {
 
 .primary:focus-visible,
 .secondary:focus-visible,
+.grant-site:focus-visible,
 .remove-site:focus-visible {
   outline: none;
   box-shadow: 0 0 0 3px color-mix(in srgb, var(--ring) 28%, transparent);
@@ -250,13 +251,27 @@ select {
 }
 
 .site-item code {
+  flex: 1 1 0;
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
   color: var(--card-foreground);
 }
 
+.grant-site {
+  flex: 0 0 auto;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: #18181b;
+  color: var(--card-foreground);
+  padding: 4px 7px;
+  font: inherit;
+  cursor: pointer;
+}
+
 .remove-site {
+  flex: 0 0 auto;
   border: 1px solid color-mix(in srgb, var(--destructive) 42%, var(--border));
   border-radius: 7px;
   background: color-mix(in srgb, var(--destructive) 74%, #000 26%);
@@ -392,6 +407,6 @@ select {
   }
 
   .credit-heart {
-    animation-duration: 2.4s;
+    animation: none;
   }
 }

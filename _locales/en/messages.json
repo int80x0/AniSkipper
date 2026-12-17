@@ -143,6 +143,9 @@
   "noticeOpeningSkipped": {
     "message": "Opening skipped (+$1)"
   },
+  "overlaySkip": {
+    "message": "Skip +$1"
+  },
   "labelHotkey": {
     "message": "Hotkey"
   },
@@ -163,5 +166,35 @@
   },
   "errorNoActiveTab": {
     "message": "No active tab found"
+  },
+  "buttonRemoveSiteNamed": {
+    "message": "Remove $1"
+  },
+  "buttonGrantSite": {
+    "message": "Grant access"
+  },
+  "buttonGrantSiteNamed": {
+    "message": "Grant access to $1"
+  },
+  "statusSitePermissionDenied": {
+    "message": "Site access was not granted."
+  },
+  "statusSitePermissionFailed": {
+    "message": "Could not grant or save site access."
+  },
+  "statusSitePermissionSyncFailed": {
+    "message": "Could not update site access. Reopen AniSkipper and try again."
+  },
+  "statusSitePermissionRemoveFailed": {
+    "message": "The rule was removed, but browser access could not be revoked."
+  },
+  "statusSiteEnabledReload": {
+    "message": "Site enabled. Reload the page to use AniSkipper."
+  },
+  "statusSiteRemoved": {
+    "message": "Site removed."
+  },
+  "statusSettingsSaveFailed": {
+    "message": "Could not save settings."
   }
 }

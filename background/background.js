@@ -31,7 +31,7 @@
     if (path === "/") {
       return "/";
     }
-    return path.replace(/\/+$/, "");
+    return path.replace(/\/+$/, "") || "/";
   }
 
   function canonicalizeSiteRule(rawValue, forceRoot = false) {
@@ -113,57 +113,38 @@
     return false;
   }
 
-  async function storageGet(keys) {
-    if (!api.storage?.local) {
-      return {};
-    }
-    const maybePromise = api.storage.local.get(keys);
-    if (maybePromise && typeof maybePromise.then === "function") {
-      return maybePromise;
-    }
-    return new Promise((resolve) => api.storage.local.get(keys, resolve));
-  }
-
-  async function tabsQuery(queryInfo) {
-    if (!api.tabs?.query) {
-      return [];
-    }
-    const maybePromise = api.tabs.query(queryInfo);
-    if (maybePromise && typeof maybePromise.then === "function") {
-      return maybePromise;
-    }
-    return new Promise((resolve) => api.tabs.query(queryInfo, resolve));
-  }
-
-  async function tabsSendMessage(tabId, message, options) {
-    if (!api.tabs?.sendMessage) {
-      return null;
-    }
-    const maybePromise = api.tabs.sendMessage(tabId, message, options);
-    if (maybePromise && typeof maybePromise.then === "function") {
-      return maybePromise;
+  // Firefox uses promises; Chrome callbacks work even without promise support.
+  // Pick one API form before making the call so an operation is never sent twice.
+  function callApi(target, method, ...args) {
+    if (globalThis.browser) {
+      return target[method](...args);
     }
     return new Promise((resolve, reject) => {
-      api.tabs.sendMessage(tabId, message, options, (response) => {
-        const runtimeError = api.runtime?.lastError;
-        if (runtimeError) {
-          reject(new Error(runtimeError.message));
-          return;
+      target[method](...args, (result) => {
+        const error = api.runtime.lastError;
+        if (error) {
+          reject(new Error(error.message));
+        } else {
+          resolve(result);
         }
-        resolve(response);
       });
     });
   }
 
+  async function storageGet(keys) {
+    return (await callApi(api.storage.local, "get", keys)) ?? {};
+  }
+
+  async function tabsQuery(queryInfo) {
+    return (await callApi(api.tabs, "query", queryInfo)) ?? [];
+  }
+
+  function tabsSendMessage(tabId, message, options) {
+    return callApi(api.tabs, "sendMessage", tabId, message, ...(options ? [options] : []));
+  }
+
   async function webNavigationGetAllFrames(details) {
-    if (!api.webNavigation?.getAllFrames) {
-      return [];
-    }
-    const maybePromise = api.webNavigation.getAllFrames(details);
-    if (maybePromise && typeof maybePromise.then === "function") {
-      return maybePromise;
-    }
-    return new Promise((resolve) => api.webNavigation.getAllFrames(details, resolve));
+    return (await callApi(api.webNavigation, "getAllFrames", details)) ?? [];
   }
 
   async function resolveSettings() {
@@ -176,12 +157,36 @@
 
   async function getActiveTab() {
     const activeTabs = await tabsQuery({ active: true, currentWindow: true });
-      if (!activeTabs || activeTabs.length === 0 || typeof activeTabs[0].id !== "number") {
-        return null;
-      }
+    if (!activeTabs.length || typeof activeTabs[0].id !== "number") {
+      return null;
+    }
     return activeTabs[0];
   }
 
+  async function hasSitePermission(value) {
+    if (typeof value !== "string") return false;
+    try {
+      const url = new URL(value);
+      if (url.protocol !== "http:" && url.protocol !== "https:") return false;
+      return await api.permissions.contains({ origins: [`${url.protocol}//${url.hostname}/*`] });
+    } catch {
+      return false;
+    }
+  }
+
+  async function resolveFrameAccess(sender) {
+    const topUrl = sender?.tab?.url;
+    const frameUrl = sender?.url ?? (sender?.frameId === 0 ? topUrl : null);
+    const settings = await resolveSettings();
+    if (!isUrlAllowed(topUrl, settings.allowedSites) || !await hasSitePermission(topUrl)) {
+      return { ok: true, allowed: false };
+    }
+    const sameOrigin = typeof frameUrl === "string" && new URL(frameUrl).origin === new URL(topUrl).origin;
+    return {
+      ok: true,
+      allowed: (sameOrigin || isUrlAllowed(frameUrl, settings.allowedSites)) && await hasSitePermission(frameUrl)
+    };
+  }
   async function getActiveTabState() {
     const activeTab = await getActiveTab();
     if (!activeTab) {
@@ -192,7 +197,7 @@
     }
 
     const settings = await resolveSettings();
-    const allowed = isUrlAllowed(activeTab.url, settings.allowedSites);
+    const allowed = isUrlAllowed(activeTab.url, settings.allowedSites) && await hasSitePermission(activeTab.url);
 
     return {
       ok: true,
@@ -224,22 +229,20 @@
 
   async function collectFrameResponses(tabId, message) {
     const frameIds = await collectFrameIds(tabId);
-    const responses = [];
-
-    for (const frameId of frameIds) {
+    return Promise.all(frameIds.map(async (frameId) => {
+      let timer;
       try {
-        const response = await tabsSendMessage(tabId, message, { frameId });
-        responses.push({ ok: true, frameId, response });
-      } catch (error) {
-        responses.push({
-          ok: false,
-          frameId,
-          error: error instanceof Error ? error.message : t("errorFrameCommunicationFailed")
-        });
+        const reply = await Promise.race([
+          tabsSendMessage(tabId, message, { frameId }),
+          new Promise((resolve) => { timer = setTimeout(resolve, 750); })
+        ]);
+        return { frameId, response: reply };
+      } catch (_error) {
+        return { frameId };
+      } finally {
+        clearTimeout(timer);
       }
-    }
-
-    return responses;
+    }));
   }
 
   async function pingActiveTab() {
@@ -256,7 +259,7 @@
     }
 
     const responses = await collectFrameResponses(state.tabId, { type: "ANISKIPPER_PING" });
-    const successful = responses.filter((entry) => entry.ok && entry.response);
+    const successful = responses.filter((entry) => entry.response?.ok);
 
     if (successful.length === 0) {
       return {
@@ -286,83 +289,62 @@
     }
 
     const seconds = clampSkipSeconds(customSeconds ?? state.settings.skipSeconds);
-    const responses = await collectFrameResponses(state.tabId, {
-      type: "ANISKIPPER_SKIP",
-      seconds
-    });
-
-    let lastError = t("errorNoMatchingPlayer");
-    for (const entry of responses) {
-      if (!entry.ok) {
-        continue;
-      }
-      if (entry.response?.ok) {
-        return { ok: true };
-      }
-      if (entry.response?.error) {
-        lastError = entry.response.error;
-      }
+    const responses = await collectFrameResponses(state.tabId, { type: "ANISKIPPER_PING", seconds });
+    const candidates = responses.filter(({ response }) =>
+      response?.ok && response.siteAllowed && Number.isFinite(response.playerScore) && response.playerScore > 0
+    );
+    candidates.sort((a, b) => b.response.playerScore - a.response.playerScore || a.frameId - b.frameId);
+    const best = candidates[0];
+    if (!best) {
+      return { ok: false, error: t("errorNoMatchingPlayer") };
     }
 
-    return {
-      ok: false,
-      error: lastError
-    };
+    // A skip mutates playback. Send it to one frame only, even if its acknowledgement is lost.
+    const reply = await tabsSendMessage(state.tabId, { type: "ANISKIPPER_SKIP", seconds }, { frameId: best.frameId });
+    return reply?.ok && Number.isFinite(reply.skippedSeconds) && reply.skippedSeconds > 0
+      ? { ok: true, skippedSeconds: reply.skippedSeconds }
+      : { ok: false, error: reply?.error || t("errorNoMatchingPlayer") };
   }
+
+  function notifyTopNavigation({ tabId, frameId }) {
+    if (frameId === 0) {
+      tabsSendMessage(tabId, { type: "ANISKIPPER_REFRESH_PERMISSION" }).catch(() => {});
+    }
+  }
+
+  api.webNavigation?.onHistoryStateUpdated?.addListener(notifyTopNavigation);
 
   api.runtime.onMessage.addListener((message, sender, sendResponse) => {
     if (!message || typeof message !== "object") {
       return;
     }
 
-    if (message.type === "ANISKIPPER_SKIP_ACTIVE_TAB") {
-      (async () => {
-        const result = await sendSkipToActiveTab(message.seconds);
-        if (typeof sendResponse === "function") {
-          sendResponse(result);
-        }
-      })();
-      return true;
-    }
+    if (sender?.tab && message.type !== "ANISKIPPER_IS_SITE_ALLOWED") return;
 
-    if (message.type === "ANISKIPPER_GET_ACTIVE_TAB_STATUS") {
-      (async () => {
-        const state = await getActiveTabState();
-        if (!state.ok) {
-          sendResponse(state);
-          return;
-        }
-        sendResponse({
-          ok: true,
-          tabId: state.tabId,
-          url: state.url,
-          allowed: state.allowed
+    let request;
+    switch (message.type) {
+      case "ANISKIPPER_SKIP_ACTIVE_TAB":
+        request = sendSkipToActiveTab(message.seconds);
+        break;
+      case "ANISKIPPER_GET_ACTIVE_TAB_STATUS":
+        request = getActiveTabState().then((state) => {
+          if (!state.ok) {
+            return state;
+          }
+          const { tabId, url, allowed } = state;
+          return { ok: true, tabId, url, allowed };
         });
-      })();
-      return true;
+        break;
+      case "ANISKIPPER_PING_ACTIVE_TAB":
+        request = pingActiveTab();
+        break;
+      case "ANISKIPPER_IS_SITE_ALLOWED":
+        request = resolveFrameAccess(sender);
+        break;
+      default:
+        return;
     }
-
-    if (message.type === "ANISKIPPER_PING_ACTIVE_TAB") {
-      (async () => {
-        const result = await pingActiveTab();
-        if (typeof sendResponse === "function") {
-          sendResponse(result);
-        }
-      })();
-      return true;
-    }
-
-    if (message.type === "ANISKIPPER_IS_SITE_ALLOWED") {
-      (async () => {
-        const settings = await resolveSettings();
-        const tabUrl = sender?.tab?.url;
-        sendResponse({
-          ok: true,
-          allowed: isUrlAllowed(tabUrl, settings.allowedSites),
-          tabUrl
-        });
-      })();
-      return true;
-    }
+    request.then(sendResponse, () => sendResponse({ ok: false, error: t("errorFrameCommunicationFailed") }));
+    return true;
   });
 })();

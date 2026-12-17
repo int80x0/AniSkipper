@@ -143,6 +143,9 @@
   "noticeOpeningSkipped": {
     "message": "Opening geskippt (+$1)"
   },
+  "overlaySkip": {
+    "message": "Springe +$1"
+  },
   "labelHotkey": {
     "message": "Hotkey"
   },
@@ -163,5 +166,35 @@
   },
   "errorNoActiveTab": {
     "message": "Kein aktiver Tab gefunden"
+  },
+  "buttonRemoveSiteNamed": {
+    "message": "$1 entfernen"
+  },
+  "buttonGrantSite": {
+    "message": "Zugriff erlauben"
+  },
+  "buttonGrantSiteNamed": {
+    "message": "Zugriff auf $1 erlauben"
+  },
+  "statusSitePermissionDenied": {
+    "message": "Der Zugriff auf die Website wurde nicht erlaubt."
+  },
+  "statusSitePermissionFailed": {
+    "message": "Der Websitezugriff konnte nicht erlaubt oder gespeichert werden."
+  },
+  "statusSitePermissionSyncFailed": {
+    "message": "Der Websitezugriff konnte nicht aktualisiert werden. Öffne AniSkipper erneut und versuch es noch einmal."
+  },
+  "statusSitePermissionRemoveFailed": {
+    "message": "Die Regel wurde entfernt, aber der Browserzugriff konnte nicht entzogen werden."
+  },
+  "statusSiteEnabledReload": {
+    "message": "Website freigeschaltet. Lade die Seite neu, um AniSkipper zu nutzen."
+  },
+  "statusSiteRemoved": {
+    "message": "Website entfernt."
+  },
+  "statusSettingsSaveFailed": {
+    "message": "Die Einstellungen konnten nicht gespeichert werden."
   }
 }

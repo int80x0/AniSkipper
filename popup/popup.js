@@ -31,6 +31,7 @@
   let allowedSites = [];
   let activeTab = null;
   let isCapturingHotkey = false;
+  let siteChangePending = false;
   let currentHotkey = parseHotkey(DEFAULT_HOTKEY);
 
   function detectLanguage() {
@@ -84,7 +85,7 @@
   }
 
   function clampSkipSeconds(value) {
-    const parsed = Number(value);
+    const parsed = value === null || (typeof value === "string" && !value.trim()) ? NaN : Number(value);
     if (!Number.isFinite(parsed)) {
       return DEFAULT_SKIP_SECONDS;
     }
@@ -96,7 +97,7 @@
     if (path === "/") {
       return "/";
     }
-    return path.replace(/\/+$/, "");
+    return path.replace(/\/+$/, "") || "/";
   }
 
   function canonicalizeSiteRule(rawValue, forceRoot = false) {
@@ -105,7 +106,7 @@
     }
 
     const trimmed = rawValue.trim();
-    if (!trimmed) {
+    if (!trimmed || /[\s\\]/.test(trimmed)) {
       return null;
     }
 
@@ -118,7 +119,7 @@
       return null;
     }
 
-    if (url.protocol !== "http:" && url.protocol !== "https:") {
+    if ((url.protocol !== "http:" && url.protocol !== "https:") || url.username || url.password || url.hostname.includes("*")) {
       return null;
     }
 
@@ -292,7 +293,7 @@
   }
 
   function renderAllowedSites() {
-    siteListEl.innerHTML = "";
+    siteListEl.replaceChildren();
 
     if (allowedSites.length === 0) {
       const empty = document.createElement("li");
@@ -314,56 +315,44 @@
       removeButton.className = "remove-site";
       removeButton.textContent = "×";
       removeButton.title = t("buttonRemoveSite");
-      removeButton.addEventListener("click", async () => {
-        allowedSites = allowedSites.filter((entry) => entry !== siteRule);
-        renderAllowedSites();
-        await persistSettings();
-      });
+      removeButton.setAttribute("aria-label", t("buttonRemoveSiteNamed", siteRule));
+      removeButton.addEventListener("click", () => { void removeSiteRule(siteRule); });
 
       item.appendChild(code);
       item.appendChild(removeButton);
+      checkSiteGrant(siteRule, item, removeButton);
       siteListEl.appendChild(item);
     }
   }
 
-  async function storageGet(keys) {
-    if (!api.storage?.local) {
-      return {};
-    }
-    const maybePromise = api.storage.local.get(keys);
-    if (maybePromise && typeof maybePromise.then === "function") {
-      return maybePromise;
-    }
-    return new Promise((resolve) => api.storage.local.get(keys, resolve));
-  }
-
-  async function storageSet(values) {
-    if (!api.storage?.local) {
-      return;
-    }
-    const maybePromise = api.storage.local.set(values);
-    if (maybePromise && typeof maybePromise.then === "function") {
-      await maybePromise;
-      return;
-    }
-    await new Promise((resolve) => api.storage.local.set(values, resolve));
-  }
-
-  async function runtimeSendMessage(message) {
-    const maybePromise = api.runtime.sendMessage(message);
-    if (maybePromise && typeof maybePromise.then === "function") {
-      return maybePromise;
+  // Firefox uses promises; Chrome callbacks work even without promise support.
+  // Pick one API form before making the call so an operation is never sent twice.
+  function callApi(target, method, ...args) {
+    if (globalThis.browser) {
+      return target[method](...args);
     }
     return new Promise((resolve, reject) => {
-      api.runtime.sendMessage(message, (response) => {
-        const runtimeError = api.runtime?.lastError;
-        if (runtimeError) {
-          reject(new Error(runtimeError.message));
-          return;
+      target[method](...args, (result) => {
+        const error = api.runtime.lastError;
+        if (error) {
+          reject(new Error(error.message));
+        } else {
+          resolve(result);
         }
-        resolve(response);
       });
     });
+  }
+
+  async function storageGet(keys) {
+    return (await callApi(api.storage.local, "get", keys)) ?? {};
+  }
+
+  function storageSet(values) {
+    return callApi(api.storage.local, "set", values);
+  }
+
+  function runtimeSendMessage(message) {
+    return callApi(api.runtime, "sendMessage", message);
   }
 
   async function getActiveTabStatus() {
@@ -405,6 +394,8 @@
     const tabStatus = await getActiveTabStatus();
     if (!tabStatus.ok) {
       activeTab = null;
+      addCurrentSiteEl.disabled = true;
+      skipNowEl.disabled = true;
       setStatus(tabStatus.error || t("statusNoActiveTab"), "error");
       return;
     }
@@ -413,6 +404,8 @@
       id: tabStatus.tabId,
       url: tabStatus.url
     };
+    addCurrentSiteEl.disabled = !canonicalizeSiteRule(activeTab.url, true);
+    skipNowEl.disabled = true;
 
     if (!tabStatus.allowed) {
       setStatus(t("statusPageNotEnabled"), "neutral");
@@ -430,6 +423,7 @@
         return;
       }
       if (ping.hasVideo) {
+        skipNowEl.disabled = false;
         setStatus(t("statusPlayerDetected"), "ok");
       } else {
         setStatus(t("statusNoPlayerDetected"), "neutral");
@@ -446,7 +440,6 @@
     await storageSet({
       [STORAGE_KEYS.skipSeconds]: nextSkipSeconds,
       [STORAGE_KEYS.hotkey]: serializeHotkey(currentHotkey),
-      [STORAGE_KEYS.allowedSites]: allowedSites,
       [STORAGE_KEYS.overlaySide]: normalizeOverlaySide(overlaySideEl.value)
     });
     await refreshStatus();
@@ -460,58 +453,147 @@
         type: "ANISKIPPER_SKIP_ACTIVE_TAB",
         seconds: nextSkipSeconds
       });
-      if (response?.ok) {
-        setStatus(t("statusJumped", String(nextSkipSeconds)), "ok");
+      if (response?.ok && Number.isFinite(response.skippedSeconds)) {
+        const seconds = new Intl.NumberFormat(undefined, { maximumFractionDigits: 1 }).format(response.skippedSeconds);
+        setStatus(t("statusJumped", seconds), "ok");
       } else {
         setStatus(response?.error || t("statusSkipFailed"), "error");
       }
     } catch (_error) {
       setStatus(t("statusSkipFailed"), "error");
     } finally {
-      skipNowEl.disabled = false;
       setTimeout(() => {
         refreshStatus();
       }, 900);
     }
   }
 
-  async function addSiteRule(siteRule) {
-    if (!siteRule) {
-      return;
-    }
-    if (allowedSites.includes(siteRule)) {
-      setStatus(t("statusSiteAlreadyEnabled"), "neutral");
-      return;
-    }
-    allowedSites = dedupeSiteRules([...allowedSites, siteRule]);
-    renderAllowedSites();
-    await persistSettings();
-    setStatus(t("statusSiteEnabled"), "ok");
+  function originPattern(rule) {
+    const url = new URL(rule);
+    // Match patterns scope a host, not a port or path; the local rule still checks both.
+    return url.protocol + "//" + url.hostname + "/*";
   }
 
-  async function handleAddManualSite() {
+  function checkSiteGrant(rule, item, before) {
+    const origins = [originPattern(rule)];
+    callApi(api.permissions, "contains", { origins }).then((granted) => {
+      if (granted || !item.isConnected) {
+        return;
+      }
+      const grantButton = document.createElement("button");
+      grantButton.type = "button";
+      grantButton.className = "grant-site";
+      grantButton.textContent = t("buttonGrantSite");
+      grantButton.setAttribute("aria-label", t("buttonGrantSiteNamed", rule));
+      grantButton.addEventListener("click", () => { void addSiteRule(rule); });
+      item.insertBefore(grantButton, before);
+    }).catch(() => {});
+  }
+
+  async function syncSiteAccess() {
+    const reply = await runtimeSendMessage({ type: "ANISKIPPER_SYNC_SITE_ACCESS" });
+    return reply?.ok === true;
+  }
+
+  async function addSiteRule(siteRule, clearInput = false) {
+    if (siteChangePending) {
+      return;
+    }
+    siteChangePending = true;
+    const origins = [originPattern(siteRule)];
+    let previousGrant;
+    let granted = false;
+    let saved = false;
+    try {
+      // Both calls start while the click or Enter key is still a user gesture.
+      const previouslyGranted = callApi(api.permissions, "contains", { origins }).catch(() => undefined);
+      granted = await callApi(api.permissions, "request", { origins });
+      if (!granted) {
+        setStatus(t("statusSitePermissionDenied"), "error");
+        return;
+      }
+      previousGrant = await previouslyGranted;
+      const wasListed = allowedSites.includes(siteRule);
+      if (!wasListed) {
+        const nextRules = dedupeSiteRules([...allowedSites, siteRule]);
+        await storageSet({ [STORAGE_KEYS.allowedSites]: nextRules });
+        allowedSites = nextRules;
+      }
+      saved = true;
+      if (clearInput) {
+        siteInputEl.value = "";
+      }
+      renderAllowedSites();
+      if (!(await syncSiteAccess())) {
+        setStatus(t("statusSitePermissionSyncFailed"), "error");
+      } else if (wasListed && previousGrant === true) {
+        setStatus(t("statusSiteAlreadyEnabled"), "neutral");
+      } else {
+        setStatus(t("statusSiteEnabledReload"), "ok");
+      }
+    } catch (_error) {
+      if (granted && !saved && previousGrant === false && !allowedSites.some((rule) => originPattern(rule) === origins[0])) {
+        await callApi(api.permissions, "remove", { origins }).catch(() => {});
+      }
+      setStatus(t(saved ? "statusSitePermissionSyncFailed" : "statusSitePermissionFailed"), "error");
+    } finally {
+      siteChangePending = false;
+    }
+  }
+
+  async function removeSiteRule(siteRule) {
+    if (siteChangePending) {
+      return;
+    }
+    siteChangePending = true;
+    let saved = false;
+    try {
+      const nextRules = allowedSites.filter((entry) => entry !== siteRule);
+      await storageSet({ [STORAGE_KEYS.allowedSites]: nextRules });
+      allowedSites = nextRules;
+      saved = true;
+      renderAllowedSites();
+      const pattern = originPattern(siteRule);
+      const origins = [pattern];
+      if (!nextRules.some((rule) => originPattern(rule) === pattern) &&
+          await callApi(api.permissions, "contains", { origins }) &&
+          !(await callApi(api.permissions, "remove", { origins }))) {
+        setStatus(t("statusSitePermissionRemoveFailed"), "error");
+        return;
+      }
+      if (!(await syncSiteAccess())) {
+        setStatus(t("statusSitePermissionSyncFailed"), "error");
+        return;
+      }
+      await refreshStatus();
+      setStatus(t("statusSiteRemoved"), "ok");
+    } catch (_error) {
+      setStatus(t(saved ? "statusSitePermissionRemoveFailed" : "statusSettingsSaveFailed"), "error");
+    } finally {
+      siteChangePending = false;
+    }
+  }
+
+  function handleAddManualSite() {
     const normalized = canonicalizeSiteRule(siteInputEl.value);
     if (!normalized) {
       setStatus(t("statusInvalidUrl"), "error");
       return;
     }
-    siteInputEl.value = "";
-    await addSiteRule(normalized);
+    void addSiteRule(normalized, true);
   }
 
-  async function handleAddCurrentSite() {
-    const tabStatus = await getActiveTabStatus();
-    if (!tabStatus.ok || !tabStatus.url) {
+  function handleAddCurrentSite() {
+    if (!activeTab?.url) {
       setStatus(t("statusCurrentPageReadError"), "error");
       return;
     }
-
-    const normalized = canonicalizeSiteRule(tabStatus.url, true);
+    const normalized = canonicalizeSiteRule(activeTab.url, true);
     if (!normalized) {
       setStatus(t("statusCannotEnablePage"), "error");
       return;
     }
-    await addSiteRule(normalized);
+    void addSiteRule(normalized);
   }
 
   function stopHotkeyCapture() {
@@ -571,12 +653,16 @@
   async function init() {
     localizeStaticText();
     updateCaptureButtonLabel();
+    addCurrentSiteEl.disabled = true;
+    skipNowEl.disabled = true;
 
     await loadSettings();
     await refreshStatus();
 
-    skipSecondsEl.addEventListener("change", persistSettings);
-    overlaySideEl.addEventListener("change", persistSettings);
+    const reportSaveError = () => setStatus(t("statusSettingsSaveFailed"), "error");
+    const save = () => { void persistSettings().catch(reportSaveError); };
+    skipSecondsEl.addEventListener("change", save);
+    overlaySideEl.addEventListener("change", save);
     skipNowEl.addEventListener("click", handleSkipNow);
 
     addSiteManualEl.addEventListener("click", handleAddManualSite);
@@ -590,9 +676,9 @@
     });
 
     captureHotkeyEl.addEventListener("click", handleCaptureHotkeyClick);
-    resetHotkeyEl.addEventListener("click", handleResetHotkey);
-    window.addEventListener("keydown", handleWindowKeyDown, true);
+    resetHotkeyEl.addEventListener("click", () => { void handleResetHotkey().catch(reportSaveError); });
+    window.addEventListener("keydown", (event) => { void handleWindowKeyDown(event).catch(reportSaveError); }, true);
   }
 
-  init();
+  init().catch(() => setStatus(t("statusReadFailed"), "error"));
 })();
