@@ -18,7 +18,7 @@ const { setTimeout: delay } = require("node:timers/promises");
 
 const [firefoxBin, chromiumBin, xpi, zip] = process.argv.slice(2).map((arg) => resolve(arg));
 assert(firefoxBin && chromiumBin && xpi && zip, "Supply Firefox, Chromium, XPI and ZIP paths.");
-const geckoId = "aniskipper@sunhaven.int80x0.xyz";
+const geckoId = "aniskipper@80x0.de";
 const uuid = "623e95d8-6de2-43fa-9004-e44341bf15f6";
 const chromiumFlags = [
   "--headless=new", "--no-first-run", "--no-default-browser-check",
