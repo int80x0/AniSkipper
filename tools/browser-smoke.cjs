@@ -13,7 +13,7 @@ const { spawn, execFileSync } = require("node:child_process");
 const { once } = require("node:events");
 const { createServer } = require("node:http");
 const { tmpdir } = require("node:os");
-const { join, resolve } = require("node:path");
+const { basename, dirname, join, resolve } = require("node:path");
 const { setTimeout: delay } = require("node:timers/promises");
 
 const [firefoxBin, chromiumBin, xpi, zip] = process.argv.slice(2).map((arg) => resolve(arg));
@@ -101,7 +101,7 @@ async function connect(address) {
         const timer = setTimeout(() => {
           messages.delete(id);
           reject(new Error(method + " timed out"));
-        }, 5000);
+        }, method === "session.new" ? 15000 : 5000);
         messages.set(id, { resolve, reject, timer, method });
         ws.send(JSON.stringify({ id, method, params }));
       });
@@ -263,6 +263,7 @@ async function chromium(workspace, fixture) {
   let worker;
   let settings;
   let video;
+  let popup;
   try {
     const [port] = await poll(async () =>
       (await fs.readFile(join(profile, "DevToolsActivePort"), "utf8")).split(/\r?\n/), "Chromium DevTools");
@@ -318,6 +319,23 @@ async function chromium(workspace, fixture) {
         return value > 0.5 && value;
       }, "Chromium actual seek");
       console.log("Chromium: browser-granted host, popup allowlist, dynamic injection and trusted in-player click seek (" + after.toFixed(2) + " s) passed.");
+      await evalIn(video, "document.querySelector('video').currentTime = 0");
+      await poll(() => evalIn(video, "document.querySelector('video').readyState >= 2 && document.querySelector('video').currentTime < 0.1"), "Chromium playback reset");
+      const opened = await worker.send("Runtime.evaluate", { expression: "chrome.action.openPopup()", awaitPromise: true });
+      if (opened.exceptionDetails) throw new Error(JSON.stringify(opened.exceptionDetails));
+      const popupId = await poll(async () => {
+        const { targetInfos } = await cdp.send("Target.getTargets");
+        return targetInfos.find(({ url, targetId: id }) => url.endsWith("/popup/popup.html") && id !== targetId)?.targetId;
+      }, "Chromium native action popup target", 3000);
+      popup = await connect("ws://127.0.0.1:" + port + "/devtools/page/" + popupId);
+      await poll(() => evalIn(popup, "document.querySelector('#skipNow') && !document.querySelector('#skipNow').disabled && Boolean(document.querySelector('#status')?.textContent?.trim())"), "Native Chromium popup ready");
+      const status = await evalIn(popup, "document.querySelector('#status').textContent");
+      await evalIn(popup, "document.querySelector('#skipNow').click(); true", true);
+      const afterPopup = await poll(async () => {
+        const value = await evalIn(video, currentTime);
+        return value > 0.5 && value;
+      }, "Chromium native popup actual seek");
+      console.log("Chromium: native toolbar popup '" + status + "' and Skip Now real seek (" + afterPopup.toFixed(2) + " s) passed.");
     }
     if (process.env.ANISKIPPER_SCREENSHOT) {
       await page.send("Emulation.setDeviceMetricsOverride", { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
@@ -335,13 +353,17 @@ async function chromium(workspace, fixture) {
     worker?.close();
     settings?.close();
     video?.close();
+    popup?.close();
     cdp?.close();
     await stop(browser);
   }
 }
 
 (async () => {
-  const workspace = await fs.mkdtemp(join(tmpdir(), "aniskipper-browser-smoke-"));
+  const tempRoot = resolve(tmpdir());
+  const workspace = await fs.mkdtemp(join(tempRoot, "aniskipper-browser-smoke-"));
+  assert.equal(dirname(workspace), tempRoot);
+  assert(basename(workspace).startsWith("aniskipper-browser-smoke-"));
   let fixture;
   try {
     fixture = await localVideo();
