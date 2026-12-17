@@ -55,7 +55,12 @@
     void synchronize().catch(() => console.warn("AniSkipper could not update page access."));
   }
 
-  api.runtime.onInstalled.addListener(refresh);
+  api.runtime.onInstalled.addListener((details) => {
+    refresh();
+    if (details?.reason === "install" && api.tabs?.create) {
+      void api.tabs.create({ url: api.runtime.getURL("popup/popup.html") + "#setup", active: true }).catch(() => {});
+    }
+  });
   api.runtime.onStartup.addListener(refresh);
   api.permissions.onAdded.addListener(refresh);
   api.permissions.onRemoved.addListener(() => {
@@ -70,7 +75,11 @@
     if (area === "local" && Object.prototype.hasOwnProperty.call(changes, RULES_KEY)) refresh();
   });
   api.runtime.onMessage.addListener((message, sender, respond) => {
-    if (message?.type !== "ANISKIPPER_SYNC_SITE_ACCESS" || sender?.tab) return;
+    if (message?.type !== "ANISKIPPER_SYNC_SITE_ACCESS") return;
+    if (sender?.tab) {
+      const page = api.runtime.getURL?.("popup/popup.html");
+      if (!page || !(sender.url === page || sender.url?.startsWith(page + "#"))) return;
+    }
     synchronize().then(() => respond({ ok: true }), () => respond({ ok: false }));
     return true;
   });

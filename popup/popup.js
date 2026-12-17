@@ -8,15 +8,17 @@
     skipSeconds: "aniskipper.skipSeconds",
     hotkey: "aniskipper.hotkey",
     allowedSites: "aniskipper.allowedSites",
+    embeddedPlayers: "aniskipper.embeddedPlayers",
     overlaySide: "aniskipper.overlaySide"
   };
+  const EMBED_ORIGINS = ["http://*/*", "https://*/*"];
   const DEFAULT_SKIP_SECONDS = 90;
   const MIN_SKIP_SECONDS = 5;
   const MAX_SKIP_SECONDS = 600;
   const DEFAULT_HOTKEY = "Alt+Shift+KeyS";
   const DEFAULT_OVERLAY_SIDE = "left";
 
-  const statusEl = document.getElementById("status");
+  let statusEl = document.getElementById("status");
   const skipSecondsEl = document.getElementById("skipSeconds");
   const overlaySideEl = document.getElementById("overlaySide");
   const skipNowEl = document.getElementById("skipNow");
@@ -30,8 +32,10 @@
 
   let allowedSites = [];
   let activeTab = null;
+  let embedsEnabled = false;
   let isCapturingHotkey = false;
   let siteChangePending = false;
+  let permissionHandoffPending = false;
   let currentHotkey = parseHotkey(DEFAULT_HOTKEY);
 
   function detectLanguage() {
@@ -78,10 +82,7 @@
   }
 
   function normalizeOverlaySide(value) {
-    if (value === "right") {
-      return "right";
-    }
-    return DEFAULT_OVERLAY_SIDE;
+    return ["left", "right", "top-left", "top-right"].includes(value) ? value : DEFAULT_OVERLAY_SIDE;
   }
 
   function clampSkipSeconds(value) {
@@ -273,15 +274,7 @@
 
   function setStatus(text, type = "neutral") {
     statusEl.textContent = text;
-    if (type === "ok") {
-      statusEl.style.color = "#86efac";
-      return;
-    }
-    if (type === "error") {
-      statusEl.style.color = "#fca5a5";
-      return;
-    }
-    statusEl.style.color = "#cbd5e1";
+    statusEl.setAttribute("data-tone", type);
   }
 
   function renderHotkey() {
@@ -415,7 +408,7 @@
     try {
       const ping = await runtimeSendMessage({ type: "ANISKIPPER_PING_ACTIVE_TAB" });
       if (!ping?.ok) {
-        setStatus(ping?.error || t("statusReadFailed"), "error");
+        setStatus(ping?.error || t("statusReadFailed"), ping?.needsReload ? "attention" : "error");
         return;
       }
       if (!ping.allowed) {
@@ -426,7 +419,7 @@
         skipNowEl.disabled = false;
         setStatus(t("statusPlayerDetected"), "ok");
       } else {
-        setStatus(t("statusNoPlayerDetected"), "neutral");
+        setStatus(t(embedsEnabled ? "statusNoPlayerDetected" : "statusNoPlayerTryEmbeds"), "neutral");
       }
     } catch (_error) {
       setStatus(t("statusReadFailed"), "error");
@@ -485,7 +478,7 @@
       grantButton.className = "grant-site";
       grantButton.textContent = t("buttonGrantSite");
       grantButton.setAttribute("aria-label", t("buttonGrantSiteNamed", rule));
-      grantButton.addEventListener("click", () => { void addSiteRule(rule); });
+      grantButton.addEventListener("click", () => { void prepareSiteRule(rule); });
       item.insertBefore(grantButton, before);
     }).catch(() => {});
   }
@@ -495,49 +488,98 @@
     return reply?.ok === true;
   }
 
-  async function addSiteRule(siteRule, clearInput = false) {
-    if (siteChangePending) {
-      return;
+  async function openPermissionPage(siteRule) {
+    if (permissionHandoffPending) return;
+    permissionHandoffPending = true;
+    const suffix = "#setup=" + encodeURIComponent(siteRule);
+    try {
+      await callApi(api.tabs, "create", {
+        url: api.runtime.getURL("popup/popup.html") + suffix,
+        active: true
+      });
+      // Opening the foreground tab normally dismisses the toolbar popup.
+      window.close();
+    } finally {
+      permissionHandoffPending = false;
     }
+  }
+
+  async function prepareSiteRule(siteRule, clearInput = false) {
+    if (siteChangePending) return;
+    try {
+      await loadAccessSetting();
+      if (embedsEnabled) await saveSiteRule(siteRule, clearInput);
+      else await openPermissionPage(siteRule);
+    } catch {
+      setStatus(t("statusSitePermissionFailed"), "error");
+    }
+  }
+
+  async function saveSiteRule(siteRule, clearInput) {
+    if (siteChangePending) return;
     siteChangePending = true;
-    const origins = [originPattern(siteRule)];
-    let previousGrant;
+    try {
+      if (allowedSites.includes(siteRule)) {
+        setStatus(t("statusSiteAlreadyEnabled"), "neutral");
+        return;
+      }
+      const nextRules = dedupeSiteRules([...allowedSites, siteRule]);
+      await storageSet({ [STORAGE_KEYS.allowedSites]: nextRules });
+      allowedSites = nextRules;
+      if (clearInput) siteInputEl.value = "";
+      renderAllowedSites();
+      if (await syncSiteAccess()) {
+        setStatus(t("statusSiteEnabledReload"), "attention");
+      } else {
+        setStatus(t("statusSitePermissionSyncFailed"), "error");
+      }
+    } catch {
+      setStatus(t("statusSettingsSaveFailed"), "error");
+    } finally {
+      siteChangePending = false;
+    }
+  }
+
+  async function loadAccessSetting() {
+    const values = await storageGet([STORAGE_KEYS.embeddedPlayers]);
+    embedsEnabled = values[STORAGE_KEYS.embeddedPlayers] === true &&
+      await callApi(api.permissions, "contains", { origins: EMBED_ORIGINS });
+  }
+
+  async function approveInitialAccess(rule) {
     let granted = false;
     let saved = false;
+    const origins = EMBED_ORIGINS;
     try {
-      // Both calls start while the click or Enter key is still a user gesture.
-      const previouslyGranted = callApi(api.permissions, "contains", { origins }).catch(() => undefined);
+      // Start request on the current, explicit click in the setup tab.
       granted = await callApi(api.permissions, "request", { origins });
       if (!granted) {
         setStatus(t("statusSitePermissionDenied"), "error");
-        return;
+        return false;
       }
-      previousGrant = await previouslyGranted;
-      const wasListed = allowedSites.includes(siteRule);
-      if (!wasListed) {
-        const nextRules = dedupeSiteRules([...allowedSites, siteRule]);
-        await storageSet({ [STORAGE_KEYS.allowedSites]: nextRules });
-        allowedSites = nextRules;
+      const values = { [STORAGE_KEYS.embeddedPlayers]: true };
+      if (rule) {
+        const latest = await storageGet([STORAGE_KEYS.allowedSites]);
+        values[STORAGE_KEYS.allowedSites] = dedupeSiteRules([
+          ...dedupeSiteRules(latest[STORAGE_KEYS.allowedSites]), rule
+        ]);
       }
+      await storageSet(values);
       saved = true;
-      if (clearInput) {
-        siteInputEl.value = "";
-      }
-      renderAllowedSites();
-      if (!(await syncSiteAccess())) {
+      if (rule && !await syncSiteAccess()) {
         setStatus(t("statusSitePermissionSyncFailed"), "error");
-      } else if (wasListed && previousGrant === true) {
-        setStatus(t("statusSiteAlreadyEnabled"), "neutral");
+        return false;
+      }
+      setStatus(t(rule ? "statusSiteEnabledReload" : "statusSetupComplete"), rule ? "attention" : "ok");
+      return true;
+    } catch {
+      if (granted && !saved) {
+        // Do not revoke an existing permission on a transient save error.
+        setStatus(t("statusSettingsSaveFailed"), "error");
       } else {
-        setStatus(t("statusSiteEnabledReload"), "ok");
+        setStatus(t("statusSitePermissionFailed"), "error");
       }
-    } catch (_error) {
-      if (granted && !saved && previousGrant === false && !allowedSites.some((rule) => originPattern(rule) === origins[0])) {
-        await callApi(api.permissions, "remove", { origins }).catch(() => {});
-      }
-      setStatus(t(saved ? "statusSitePermissionSyncFailed" : "statusSitePermissionFailed"), "error");
-    } finally {
-      siteChangePending = false;
+      return false;
     }
   }
 
@@ -555,7 +597,8 @@
       renderAllowedSites();
       const pattern = originPattern(siteRule);
       const origins = [pattern];
-      if (!nextRules.some((rule) => originPattern(rule) === pattern) &&
+      if (!await callApi(api.permissions, "contains", { origins: EMBED_ORIGINS }) &&
+          !nextRules.some((rule) => originPattern(rule) === pattern) &&
           await callApi(api.permissions, "contains", { origins }) &&
           !(await callApi(api.permissions, "remove", { origins }))) {
         setStatus(t("statusSitePermissionRemoveFailed"), "error");
@@ -580,7 +623,7 @@
       setStatus(t("statusInvalidUrl"), "error");
       return;
     }
-    void addSiteRule(normalized, true);
+    void prepareSiteRule(normalized, true);
   }
 
   function handleAddCurrentSite() {
@@ -593,7 +636,7 @@
       setStatus(t("statusCannotEnablePage"), "error");
       return;
     }
-    void addSiteRule(normalized);
+    void prepareSiteRule(normalized);
   }
 
   function stopHotkeyCapture() {
@@ -650,6 +693,40 @@
     setStatus(t("statusHotkeySet", formatHotkeyForUi(currentHotkey)), "ok");
   }
 
+  async function initPermissionPage(hash) {
+    const view = document.getElementById("permissionView");
+    const approve = document.getElementById("permissionAccept");
+    const close = document.getElementById("permissionClose");
+    document.body.dataset.permissionPage = "true";
+    document.getElementById("settingsView").hidden = true;
+    view.hidden = false;
+    statusEl = document.getElementById("permissionStatus");
+    localizeStaticText();
+    approve.disabled = true;
+    close.addEventListener("click", () => window.close());
+    let rule = null;
+    const hasRule = hash.startsWith("#setup=");
+    try {
+      if (hasRule) rule = canonicalizeSiteRule(decodeURIComponent(hash.slice(7)));
+    } catch {
+      // Only a valid HTTP(S) rule can be granted.
+    }
+    if (hasRule && !rule) {
+      setStatus(t("statusInvalidUrl"), "error");
+      return;
+    }
+    document.getElementById("permissionDetails").textContent = t("permissionSetupHint");
+    if (rule) document.getElementById("permissionDetails").textContent += " " + t("permissionPageSite", rule);
+    await loadSettings();
+    approve.addEventListener("click", async (event) => {
+      if (event.isTrusted !== true || approve.disabled) return;
+      approve.disabled = true;
+      const done = await approveInitialAccess(rule);
+      approve.disabled = done === true;
+    });
+    approve.disabled = false;
+  }
+
   async function init() {
     localizeStaticText();
     updateCaptureButtonLabel();
@@ -657,6 +734,7 @@
     skipNowEl.disabled = true;
 
     await loadSettings();
+    await loadAccessSetting();
     await refreshStatus();
 
     const reportSaveError = () => setStatus(t("statusSettingsSaveFailed"), "error");
@@ -680,5 +758,9 @@
     window.addEventListener("keydown", (event) => { void handleWindowKeyDown(event).catch(reportSaveError); }, true);
   }
 
-  init().catch(() => setStatus(t("statusReadFailed"), "error"));
+  const permissionHash = window.location?.hash ?? "";
+  const ready = permissionHash === "#setup" || permissionHash.startsWith("#setup=")
+    ? initPermissionPage(permissionHash)
+    : init();
+  ready.catch(() => setStatus(t("statusReadFailed"), "error"));
 })();

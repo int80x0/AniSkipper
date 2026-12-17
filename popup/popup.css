@@ -1,20 +1,23 @@
 :root {
   color-scheme: dark;
-  --background: #09090b;
-  --foreground: #fafafa;
-  --card: #111113;
-  --card-foreground: #fafafa;
-  --muted: #18181b;
-  --muted-foreground: #a1a1aa;
-  --accent: #27272a;
-  --accent-foreground: #fafafa;
-  --primary: #fafafa;
-  --primary-foreground: #09090b;
+  --background: #0c0b10;
+  --foreground: #f7f5fb;
+  --card: #15141c;
+  --card-foreground: #f7f5fb;
+  --muted: #1c1a25;
+  --muted-foreground: #b0abbd;
+  --accent: #292438;
+  --accent-foreground: #f7f5fb;
+  --primary: #d3b9f1;
+  --primary-foreground: #191121;
   --destructive: #7f1d1d;
   --destructive-foreground: #fee2e2;
-  --border: #27272a;
-  --input: #27272a;
-  --ring: #a1a1aa;
+  --border: #302c3c;
+  --input: #353044;
+  --ring: #c6a9ec;
+  --brand-light: #eee2ff;
+  --brand-lavender: #c9a8f3;
+  --brand-violet: #aa85d8;
   --radius: 10px;
 }
 
@@ -24,10 +27,10 @@
 
 body {
   margin: 0;
-  min-width: 388px;
-  padding: 12px;
+  min-width: 352px;
+  padding: 9px;
   font-family: Inter, "Segoe UI", ui-sans-serif, system-ui, -apple-system, sans-serif;
-  background: radial-gradient(120% 130% at 100% 0%, #16161a 0%, var(--background) 55%);
+  background: radial-gradient(110% 100% at 100% 0%, #211a2c 0%, var(--background) 60%);
   color: var(--foreground);
 }
 
@@ -35,7 +38,7 @@ body {
   border: 1px solid var(--border);
   border-radius: calc(var(--radius) + 2px);
   background: color-mix(in srgb, var(--card) 96%, #000 4%);
-  padding: 14px;
+  padding: 11px;
   box-shadow: 0 1px 0 rgba(255, 255, 255, 0.03) inset, 0 12px 30px rgba(0, 0, 0, 0.45);
 }
 
@@ -51,10 +54,9 @@ body {
 }
 
 .brand-logo {
-  width: 30px;
-  height: 30px;
+  width: 40px;
+  height: 40px;
   border-radius: 8px;
-  border: 1px solid color-mix(in srgb, var(--border) 78%, #fff 22%);
   object-fit: cover;
   flex: 0 0 auto;
 }
@@ -90,8 +92,8 @@ body {
 }
 
 .status {
-  margin: 10px 0 0;
-  padding: 8px 10px;
+  margin: 8px 0 0;
+  padding: 7px 9px;
   border: 1px solid var(--border);
   border-radius: 8px;
   background: color-mix(in srgb, var(--muted) 88%, #000 12%);
@@ -99,14 +101,39 @@ body {
   color: var(--muted-foreground);
 }
 
+.status[data-tone="attention"],
+.status[data-tone="ok"],
+.status[data-tone="error"] {
+  border-inline-start-width: 3px;
+  font-weight: 600;
+}
+
+.status[data-tone="attention"] {
+  border-color: #9474bb;
+  background: #2a203b;
+  color: #f0e2ff;
+}
+
+.status[data-tone="ok"] {
+  border-color: #5da98b;
+  background: #192b25;
+  color: #c3f6df;
+}
+
+.status[data-tone="error"] {
+  border-color: #bf778a;
+  background: #33202a;
+  color: #ffe0e8;
+}
+
 .section {
-  margin-top: 12px;
-  padding-top: 12px;
+  margin-top: 9px;
+  padding-top: 8px;
   border-top: 1px solid var(--border);
 }
 
 .section-title {
-  margin: 0 0 8px;
+  margin: 0 0 6px;
   font-size: 11px;
   letter-spacing: 0.07em;
   text-transform: uppercase;
@@ -115,11 +142,24 @@ body {
 
 .field {
   display: block;
+  min-width: 0;
+}
+
+.section:has(> #skipNow) {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-items: end;
+  gap: 6px 8px;
+}
+
+.section:has(> #skipNow) > :is(.section-title, #skipNow) {
+  grid-column: 1 / -1;
+  margin: 0;
 }
 
 .label {
   display: block;
-  margin-bottom: 6px;
+  margin-bottom: 4px;
   font-size: 12px;
   color: var(--card-foreground);
 }
@@ -130,17 +170,18 @@ select {
   width: 100%;
   border: 1px solid var(--input);
   border-radius: 8px;
-  padding: 8px 10px;
+  padding: 7px 9px;
+  min-height: 31px;
   font-size: 13px;
   line-height: 1.2;
   color: var(--foreground);
-  background: #09090b;
+  background: var(--background);
   transition: border-color 120ms ease, box-shadow 120ms ease;
 }
 
 input[type="number"]::placeholder,
 input[type="text"]::placeholder {
-  color: #71717a;
+  color: #92899f;
 }
 
 input[type="number"]:focus-visible,
@@ -153,8 +194,8 @@ select:focus-visible {
 
 select {
   appearance: none;
-  background-image: linear-gradient(45deg, transparent 50%, #a1a1aa 50%),
-    linear-gradient(135deg, #a1a1aa 50%, transparent 50%);
+  background-image: linear-gradient(45deg, transparent 50%, var(--muted-foreground) 50%),
+    linear-gradient(135deg, var(--muted-foreground) 50%, transparent 50%);
   background-position: calc(100% - 16px) calc(50% - 3px), calc(100% - 10px) calc(50% - 3px);
   background-size: 6px 6px, 6px 6px;
   background-repeat: no-repeat;
@@ -173,14 +214,15 @@ select {
 
 .row input {
   flex: 1;
+  min-width: 0;
 }
 
 .primary,
 .secondary {
   border: 1px solid var(--border);
   border-radius: 8px;
-  height: 34px;
-  padding: 0 11px;
+  min-height: 32px;
+  padding: 5px 9px;
   font-size: 12px;
   font-weight: 600;
   cursor: pointer;
@@ -196,22 +238,23 @@ select {
 }
 
 .primary:hover {
-  background: #e5e5e5;
+  background: #e2cff8;
 }
 
 .secondary {
   white-space: nowrap;
-  background: #18181b;
+  background: var(--muted);
   color: var(--accent-foreground);
 }
 
 .secondary:hover {
-  background: #212125;
+  background: var(--accent);
 }
 
 .secondary.wide {
-  margin-top: 8px;
+  margin-top: 6px;
   width: 100%;
+  white-space: normal;
 }
 
 .primary:focus-visible,
@@ -229,10 +272,10 @@ select {
 }
 
 .site-list {
-  margin: 8px 0 0;
+  margin: 6px 0 0;
   padding: 0;
   list-style: none;
-  max-height: 146px;
+  max-height: 112px;
   overflow-y: auto;
   border-radius: 8px;
 }
@@ -243,10 +286,10 @@ select {
   justify-content: space-between;
   gap: 8px;
   margin-bottom: 6px;
-  padding: 8px 9px;
+  padding: 5px 7px;
   border: 1px solid var(--border);
   border-radius: 8px;
-  background: #0c0c0e;
+  background: var(--background);
   font-size: 12px;
 }
 
@@ -263,7 +306,7 @@ select {
   flex: 0 0 auto;
   border: 1px solid var(--border);
   border-radius: 7px;
-  background: #18181b;
+  background: var(--muted);
   color: var(--card-foreground);
   padding: 4px 7px;
   font: inherit;
@@ -285,14 +328,14 @@ select {
 }
 
 .hint {
-  margin: 8px 0 0;
+  margin: 6px 0 0;
   font-size: 11px;
   color: var(--muted-foreground);
 }
 
 .credit {
-  margin: 14px 0 0;
-  padding-top: 10px;
+  margin: 10px 0 0;
+  padding-top: 7px;
   border-top: 1px solid var(--border);
   font-size: 11px;
   text-align: center;
@@ -312,8 +355,8 @@ select {
   font-weight: 700;
   transform-origin: center;
   will-change: transform, color, text-shadow;
-  color: #ff7a9d;
-  text-shadow: 0 0 0 rgba(255, 122, 157, 0);
+  color: var(--brand-lavender);
+  text-shadow: 0 0 0 rgba(201, 168, 243, 0);
   animation: credit-heart-pulse 1.45s ease-in-out infinite;
 }
 
@@ -356,7 +399,7 @@ select {
 }
 
 .credit-link-animated {
-  background: linear-gradient(90deg, #74c0fc, #ffd166, #ffb347, #74c0fc);
+  background: linear-gradient(90deg, var(--brand-lavender), var(--brand-light), var(--brand-violet), var(--brand-lavender));
   background-size: 220% 100%;
   color: transparent;
   -webkit-background-clip: text;
@@ -373,29 +416,29 @@ select {
 @keyframes credit-heart-pulse {
   0% {
     transform: scale(1);
-    color: #ff7a9d;
-    text-shadow: 0 0 0 rgba(255, 122, 157, 0);
+    color: var(--brand-lavender);
+    text-shadow: 0 0 0 rgba(201, 168, 243, 0);
   }
   24% {
     transform: scale(1.12);
-    color: #ff86aa;
-    text-shadow: 0 0 4px rgba(255, 122, 157, 0.35);
+    color: var(--brand-light);
+    text-shadow: 0 0 4px rgba(201, 168, 243, 0.35);
   }
   42% {
     transform: scale(1.02);
   }
   58% {
     transform: scale(1.08);
-    text-shadow: 0 0 3px rgba(255, 122, 157, 0.25);
+    text-shadow: 0 0 3px rgba(201, 168, 243, 0.25);
   }
   76% {
     transform: scale(1);
-    text-shadow: 0 0 0 rgba(255, 122, 157, 0);
+    text-shadow: 0 0 0 rgba(201, 168, 243, 0);
   }
   100% {
     transform: scale(1);
-    color: #ff7a9d;
-    text-shadow: 0 0 0 rgba(255, 122, 157, 0);
+    color: var(--brand-lavender);
+    text-shadow: 0 0 0 rgba(201, 168, 243, 0);
   }
 }
 
@@ -403,10 +446,34 @@ select {
   .credit-link-animated {
     animation: none;
     background: none;
-    color: #74c0fc;
+    color: var(--brand-lavender);
   }
 
   .credit-heart {
     animation: none;
   }
+}
+
+[hidden] {
+  display: none !important;
+}
+
+body[data-permission-page] {
+  min-width: 0;
+  min-height: 100vh;
+  background: var(--background) radial-gradient(ellipse at top right, #211a2e, var(--background) 72%) no-repeat;
+}
+
+body[data-permission-page] .permission-view {
+  max-width: 440px;
+  margin: clamp(24px, 12vh, 112px) auto 24px;
+  padding: 20px;
+}
+
+.permission-view .subtitle {
+  overflow-wrap: anywhere;
+}
+
+.permission-view button {
+  margin-top: 10px;
 }

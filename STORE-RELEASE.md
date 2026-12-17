@@ -24,7 +24,7 @@ node --test
 
 **Short description:** Skip an opening on an enabled site with a player button or keyboard shortcut. Choose the skip duration and button position.
 
-**Test instructions for reviewers:** Open a page with an HTML5 video (a local test page with your own video works). Open AniSkipper, choose **Add current page**, approve the site's browser prompt and reload the page. Start the video, then use the player button, keyboard shortcut, or **Skip now**. For a cross-origin embedded player, allow its own address too.
+**Test instructions for reviewers:** Open a page with an HTML5 video (a local test page with your own video works). In the setup tab, click **Allow access** and approve the browser prompt once. Then open AniSkipper on your video page, choose **Add current page**, and reload. If you skipped setup, adding a page opens the setup tab with that page queued. Start the video, then use the player button, keyboard shortcut, or **Skip now**. For a cross-origin embedded player, the single setup grant is enough. Verify that the player is ignored when the top-level page is not enabled.
 
 ## Privacy and permission disclosures
 
@@ -36,7 +36,7 @@ Use the published [privacy policy](https://github.com/int80x0/AniSkipper/blob/ma
 | `activeTab` | Reads the current tab address when the toolbar popup is opened, so the viewer can enable the current page. |
 | `scripting` | Registers the bundled player-control script only for explicitly granted sites. |
 | `webNavigation` | Finds frames in the active tab and rechecks authorization when an enabled single-page site changes routes. |
-| Optional HTTP(S) access | Requested for a chosen host when added, never as access to every site at installation. The chosen rule is applied locally, including any path restriction. |
+| Optional HTTP(S) access | Requested once as an optional grant from the setup tab, with a browser confirmation. All HTTP(S) hosts are covered because third-party player domains vary; the bundled script only acts inside approved top-level pages. No host access is granted just by installing; path rules are still applied locally. |
 
 Firefox declares no data collection. There is no remote executable code, external analytics, browsing-history upload, or account requirement.
 

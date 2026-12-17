@@ -1,7 +1,7 @@
 /* Opt-in smoke test for real, installed Firefox and Chromium. Uses only Node built-ins,
  * PowerShell for extracting the Chromium ZIP, exact release artifacts and temporary profiles.
- * Optional ANISKIPPER_SMOKE_VIDEO takes a local seekable WebM fixture. Only the disposable
- * profiles receive a 127.0.0.1 site grant; this does not assert native consent-dialog UI.
+ * Optional ANISKIPPER_SMOKE_VIDEO takes a local seekable WebM fixture. Playback setup grants website
+ * permissions only inside throwaway profiles; native consent-dialog UI is not asserted.
  * Optional ANISKIPPER_SCREENSHOT writes a 1280×800 PNG of the packaged Chromium interface.
  * node tools/browser-smoke.cjs <firefox.exe> <chrome.exe> <firefox.xpi> <chrome.zip>
  */
@@ -116,8 +116,8 @@ const infoExpression = [
   "const mf = api.runtime.getManifest();",
   "const permission = await api.permissions.getAll();",
   "const scripts = await api.scripting.getRegisteredContentScripts();",
-  "return {version: mf.version, mv: mf.manifest_version, title: document.querySelector('h1')?.textContent,",
-  "logo: document.querySelector('.brand-logo')?.naturalWidth, style: getComputedStyle(document.querySelector('.card')).display,",
+  "return {version: mf.version, mv: mf.manifest_version, title: document.querySelector('.brand h1')?.textContent,",
+  "logo: document.querySelector('.brand-logo')?.naturalWidth, logoBorder: getComputedStyle(document.querySelector('.brand-logo')).borderTopWidth, style: getComputedStyle(document.querySelector('#settingsView')).display,",
   "config: document.querySelector('#skipSeconds')?.value, background: api.extension?.getBackgroundPage?.()?.document.querySelector('script[src*=\"background.js\"]')?.src ?? null,",
   "hosts: permission.origins ?? [], registered: scripts.length};",
   "})()"
@@ -128,6 +128,7 @@ function check(result) {
   assert.equal(result.mv, 3);
   assert.equal(result.title, "AniSkipper");
   assert(result.logo > 0, "Packaged logo did not load");
+  assert.equal(result.logoBorder, "0px", "A second border frames the logo");
   assert(result.style, "Popup layout missing");
   assert.equal(result.config, "90", "Packaged popup JS did not initialize");
 
@@ -157,7 +158,19 @@ async function localVideo() {
   });
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
-  return { url: "http://127.0.0.1:" + server.address().port + "/clip.html", server };
+  const origin = "http://127.0.0.1:" + server.address().port;
+  if (process.env.ANISKIPPER_SMOKE_EMBEDS !== "1") {
+    return { url: origin + "/clip.html", close: () => server.close() };
+  }
+  const top = createServer((request, response) => {
+    response.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
+    response.end('<!doctype html><title>AniSkipper iframe fixture</title><iframe style="border:0" width="600" height="420" src="' + origin.replace('127.0.0.1', 'localhost') + '/clip.html"></iframe>');
+  });
+  top.listen(0, "127.0.0.1");
+  try { await once(top, "listening"); } catch (error) { server.close(); throw error; }
+  const topOrigin = "http://127.0.0.1:" + top.address().port;
+  return { url: origin + "/clip.html", embedRule: topOrigin + "/approved",
+    otherPage: topOrigin + "/other", close: () => { server.close(); top.close(); } };
 }
 
 const permissionPattern = "http://127.0.0.1/*";
@@ -211,16 +224,47 @@ async function firefox(workspace, fixture) {
     check(result);
     assert.match(result.background ?? "", /\/background\/background\.js$/, "Packaged Firefox background script not loaded");
     console.log("Firefox " + capabilities.browserVersion + ": packaged XPI installed; popup/assets/background work; no initial host grants or injected scripts.");
+    const clickView = async (target, selector) => {
+      const [x, y] = await evaluate(target, `(() => {const e=document.querySelector(${JSON.stringify(selector)});e.scrollIntoView();const r=e.getBoundingClientRect();return [Math.round(r.x+r.width/2),Math.round(r.y+r.height/2)]})()`);
+      await bidi.send("input.performActions", { context: target, actions: [{type:"pointer", id:"popup", parameters:{pointerType:"mouse"}, actions:[{type:"pointerMove", x,y,duration:0},{type:"pointerDown",button:0},{type:"pointerUp",button:0}]}] });
+    };
+    const grantTab = async (hash) => await poll(async () => {
+      const tabs = (await bidi.send("browsingContext.getTree", { maxDepth: 0 })).contexts;
+      const match = tabs.find(({ url }) => url.endsWith(hash));
+      if (!match) return false;
+      // A toolbar popup closes; the BiDi-created view may be retained by Firefox.
+      return (await evaluate(match.context, "!document.querySelector('#permissionAccept')?.disabled && !document.querySelector('#permissionView')?.hidden")) && match.context;
+    }, "Firefox separate permission tab");
+    const firstRun = await grantTab("#setup");
+    const style = await evaluate(firstRun, "(() => { const s = getComputedStyle(document.body); return { repeat: s.backgroundRepeat, covers: document.body.getBoundingClientRect().height >= innerHeight, visible: !document.querySelector('#permissionView').hidden, fits: document.documentElement.scrollWidth <= innerWidth }; })()");
+    assert.deepEqual(style, { repeat: "no-repeat", covers: true, visible: true, fits: true });
+    assert.equal(await evaluate(firstRun, "browser.permissions.contains({origins:['http://*/*','https://*/*']})"), false);
+    await bidi.send("browsingContext.close", { context: firstRun });
+    console.log("Firefox: fresh install opened the setup tab without a grant; full-height layout has no tiling.");
     if (fixture) {
       await evaluate(context, "document.querySelector('#siteInput').value = " + JSON.stringify(fixture.url));
-      const [x0, y0] = await evaluate(context, "(() => {const r=document.querySelector('#addSiteManual').getBoundingClientRect();return [Math.round(r.x+r.width/2),Math.round(r.y+r.height/2)]})()");
-      await bidi.send("input.performActions", { context, actions: [{type:"pointer", id:"popup", parameters:{pointerType:"mouse"}, actions:[{type:"pointerMove", x:x0,y:y0,duration:0},{type:"pointerDown",button:0},{type:"pointerUp",button:0}]}] });
+      await clickView(context, "#addSiteManual");
+      const sitePermissions = await grantTab("#setup=" + encodeURIComponent(fixture.url));
+      assert.equal(await evaluate(sitePermissions, "browser.permissions.contains({origins:['http://*/*','https://*/*']})"), false);
+      assert.equal(await evaluate(sitePermissions, "browser.storage.local.get('aniskipper.allowedSites').then(x=>Boolean(x['aniskipper.allowedSites']?.length))"), false);
+      await clickView(sitePermissions, "#permissionAccept");
       try {
-        assert.deepEqual(await poll(() => evaluate(context, registration), "Firefox optional site registration", 6000), [permissionPattern]);
+        assert.deepEqual(await poll(() => evaluate(sitePermissions, registration), "Firefox optional site registration", 6000), [permissionPattern]);
+        assert.equal(await evaluate(sitePermissions, "browser.permissions.contains({origins:['http://*/*','https://*/*']})"), true);
       } catch (error) {
-        console.error("Firefox popup after click:", await evaluate(context, "(async () => ({status:document.querySelector('#status').textContent, permissions:await browser.permissions.getAll(), storage:await browser.storage.local.get(null), scripts:await browser.scripting.getRegisteredContentScripts()}))()"));
+        console.error("Firefox setup after click:", await evaluate(sitePermissions, "(async () => ({status:document.querySelector('#permissionStatus').textContent, permissions:await browser.permissions.getAll(), storage:await browser.storage.local.get(null), scripts:await browser.scripting.getRegisteredContentScripts()}))()"));
         throw error;
       }
+      await bidi.send("browsingContext.close", { context: sitePermissions });
+      const { context: nextRule } = await bidi.send("browsingContext.create", { type: "tab" });
+      await bidi.send("browsingContext.navigate", { context: nextRule, url: "moz-extension://" + uuid + "/popup/popup.html", wait: "complete" });
+      await poll(() => evaluate(nextRule, "Boolean(document.querySelector('#skipSeconds')?.value)"), "Firefox popup after setup");
+      const secondRule = fixture.embedRule ?? new URL("/second-local-rule", fixture.url).href;
+      await evaluate(nextRule, "document.querySelector('#siteInput').value = " + JSON.stringify(secondRule));
+      await clickView(nextRule, "#addSiteManual");
+      await poll(() => evaluate(nextRule, "browser.storage.local.get('aniskipper.allowedSites').then(x=>x['aniskipper.allowedSites']?.includes(" + JSON.stringify(secondRule) + "))"), "Firefox direct second rule");
+      assert.equal((await bidi.send("browsingContext.getTree", { maxDepth: 0 })).contexts.some(({url}) => /#setup(?:=|$)/.test(url)), false);
+      console.log("Firefox: trusted one-time setup saved the pending rule; a second rule saved without another setup.");
       const { context: fixtureContext } = await bidi.send("browsingContext.create", { type: "tab" });
       await bidi.send("browsingContext.navigate", { context: fixtureContext, url: fixture.url, wait: "complete" });
       const move = (x, y) => ({ type: "pointerMove", x, y, duration: 0 });
@@ -235,6 +279,24 @@ async function firefox(workspace, fixture) {
         return value > 0.5 && value;
       }, "Firefox actual seek");
       console.log("Firefox: optional host request via popup, dynamic injection and trusted in-player click seek (" + after.toFixed(2) + " s) passed.");
+    }
+    if (fixture?.embedRule) {
+      const { context: parent } = await bidi.send("browsingContext.create", { type: "tab" });
+      const loadChild = async (url) => {
+        await bidi.send("browsingContext.navigate", { context: parent, url, wait: "complete" });
+        return await poll(async () => (await bidi.send("browsingContext.getTree", { root: parent, maxDepth: 1 })).contexts[0]?.children?.[0]?.context, "Firefox cross-origin frame");
+      };
+      const child = await loadChild(fixture.embedRule);
+      await poll(() => evaluate(child, "document.querySelector('video')?.readyState >= 2 && !!document.querySelector('#aniskipper-floating-control')"), "Firefox cross-origin in-player control");
+      const [x, y] = await evaluate(parent, "(() => { const r=document.querySelector('iframe').getBoundingClientRect();return [Math.round(r.x+100),Math.round(r.y+100)]; })()");
+      await bidi.send("input.performActions", { context: parent, actions: [{type:"pointer", id:"embed", parameters:{pointerType:"mouse"}, actions:[{type:"pointerMove",x,y,duration:0}]}] });
+      const center = await poll(() => evaluate(child, buttonCenter), "Firefox cross-origin player button");
+      await bidi.send("input.performActions", { context: child, actions: [{type:"pointer", id:"frame-player", parameters:{pointerType:"mouse"}, actions:[{type:"pointerMove",x:center[0],y:center[1],duration:50},{type:"pointerDown",button:0},{type:"pointerUp",button:0}]}] });
+      await poll(async () => (await evaluate(child, currentTime)) > 0.5, "Firefox cross-origin real seek");
+      const blocked = await loadChild(fixture.otherPage);
+      await poll(() => evaluate(blocked, "document.querySelector('video')?.readyState >= 2"), "Firefox unapproved-page playback");
+      assert.equal(await evaluate(blocked, "Boolean(document.querySelector('#aniskipper-floating-control'))"), false);
+      console.log("Firefox: approved parent loaded and sought a cross-origin video; adjacent unapproved parent remained inactive.");
     }
     await bidi.send("webExtension.uninstall", { extension: geckoId });
     await bidi.send("session.end");
@@ -264,6 +326,7 @@ async function chromium(workspace, fixture) {
   let settings;
   let video;
   let popup;
+  let layoutPage;
   try {
     const [port] = await poll(async () =>
       (await fs.readFile(join(profile, "DevToolsActivePort"), "utf8")).split(/\r?\n/), "Chromium DevTools");
@@ -279,12 +342,11 @@ async function chromium(workspace, fixture) {
     const workerId = targets.targetInfos.find(({ url }) =>
       url === "chrome-extension://" + extensionId + "/background/service-worker.js")?.targetId;
     worker = await connect("ws://127.0.0.1:" + port + "/devtools/page/" + workerId);
-    const listeners = await worker.send("Runtime.evaluate", {
-      expression: "chrome.runtime.onMessage.hasListeners() && chrome.permissions.onAdded.hasListeners()",
+    await poll(async () => (await worker.send("Runtime.evaluate", {
+      expression: "Boolean(globalThis.chrome?.runtime?.onMessage?.hasListeners() && globalThis.chrome?.permissions?.onAdded?.hasListeners())",
       returnByValue: true
-    });
-    assert.equal(listeners.result.value, true, "Packaged Chrome worker did not register its listeners: " + JSON.stringify(listeners));
-    const { targetId } = await cdp.send("Target.createTarget", { url: "chrome-extension://" + extensionId + "/popup/popup.html" });
+    })).result.value, "Packaged Chromium worker listeners");
+    let { targetId } = await cdp.send("Target.createTarget", { url: "chrome-extension://" + extensionId + "/popup/popup.html" });
     page = await connect("ws://127.0.0.1:" + port + "/devtools/page/" + targetId);
     const result = await poll(async () => {
       const data = await page.send("Runtime.evaluate", { expression: infoExpression, awaitPromise: true, returnByValue: true });
@@ -293,18 +355,71 @@ async function chromium(workspace, fixture) {
     }, "Chromium packaged popup");
     check(result);
     console.log(version.Browser + ": unpacked release ZIP loaded; popup/assets/service worker work; no initial host grants or injected scripts.");
+    const setupTabId = await poll(async () =>
+      (await cdp.send("Target.getTargets")).targetInfos.find(({url}) =>
+        url === "chrome-extension://" + extensionId + "/popup/popup.html#setup")?.targetId,
+    "Chromium automatic setup tab");
+    layoutPage = await connect("ws://127.0.0.1:" + port + "/devtools/page/" + setupTabId);
+    for (const [width, height] of [[1912, 927], [360, 640]]) {
+      await layoutPage.send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 1, mobile: false });
+      await poll(async () => {
+        const { result } = await layoutPage.send("Runtime.evaluate", {
+          expression: "Boolean(document.body?.dataset.permissionPage) && getComputedStyle(document.body).backgroundRepeat === 'no-repeat' && document.body.getBoundingClientRect().height >= innerHeight && document.documentElement.scrollWidth <= innerWidth",
+          returnByValue: true
+        });
+        return result.value;
+      }, "Chromium permission layout at " + width + "×" + height);
+    }
+    await cdp.send("Target.closeTarget", { targetId: setupTabId });
+    console.log("Chromium: fresh install opened setup without a grant; background fills the permission viewport without tiling at 1912×927 and 360×640.");
     if (fixture) {
       const evalIn = async (connection, expression, userGesture = false) => {
         const data = await connection.send("Runtime.evaluate", { expression, userGesture, awaitPromise: true, returnByValue: true });
         if (data.exceptionDetails) throw new Error(JSON.stringify(data.exceptionDetails));
         return data.result.value;
       };
+      const localSetup = () => evalIn(page, "chrome.permissions.contains({origins:['http://*/*','https://*/*']})");
+      assert.equal(await localSetup(), false);
+      await evalIn(page, addRule(fixture.url), true).catch((error) => {
+        if (!/closed/i.test(error.message)) throw error;
+      });
+      const permissionId = await poll(async () =>
+        (await cdp.send("Target.getTargets")).targetInfos.find(({ url }) =>
+          url.endsWith("#setup=" + encodeURIComponent(fixture.url)))?.targetId,
+      "Chromium setup tab with pending rule");
+      page.close();
+      page = await connect("ws://127.0.0.1:" + port + "/devtools/page/" + permissionId);
+      assert.equal(await localSetup(), false);
+      assert.equal(await evalIn(page, "chrome.storage.local.get('aniskipper.allowedSites').then(x=>Boolean(x['aniskipper.allowedSites']?.length))"), false);
       const settingsTab = await cdp.send("Target.createTarget", { url: "chrome://extensions" });
       settings = await connect("ws://127.0.0.1:" + port + "/devtools/page/" + settingsTab.targetId);
       await poll(() => evalIn(settings, "Boolean(chrome.developerPrivate?.addHostPermission)"), "Chromium extension settings");
-      await evalIn(settings, "chrome.developerPrivate.addHostPermission(" + JSON.stringify(extensionId) + ", " + JSON.stringify(permissionPattern) + ")");
-      await evalIn(page, addRule(fixture.url), true);
-      assert.deepEqual(await poll(() => evalIn(page, registration), "Chromium optional site registration"), [permissionPattern]);
+      // Chromium headless cannot accept native prompt chrome. Seed its optional browser
+      // grants in this disposable profile before the real app approval-button click.
+      for (const host of ["http://*/*", "https://*/*"]) {
+        await evalIn(settings, "chrome.developerPrivate.addHostPermission(" + JSON.stringify(extensionId) + ", " + JSON.stringify(host) + ")");
+      }
+      await cdp.send("Target.activateTarget", { targetId: permissionId });
+      const point = await poll(() => evalIn(page, "(() => {const e=document.querySelector('#permissionAccept'); if (!e || e.disabled) return false; const r=e.getBoundingClientRect();return [Math.round(r.x+r.width/2),Math.round(r.y+r.height/2)]})()"), "Chromium permission confirmation button");
+      await page.send("Input.dispatchMouseEvent", { type: "mousePressed", x: point[0], y: point[1], button: "left", clickCount: 1 });
+      await page.send("Input.dispatchMouseEvent", { type: "mouseReleased", x: point[0], y: point[1], button: "left", clickCount: 1 });
+      try {
+        assert.deepEqual(await poll(() => evalIn(page, registration), "Chromium optional site registration"), [permissionPattern]);
+        assert.equal(await localSetup(), true);
+      } catch (error) {
+        console.error("Chromium setup after click:", await evalIn(page, "(async () => ({status:document.querySelector('#permissionStatus').textContent,permissions:await chrome.permissions.getAll(),storage:await chrome.storage.local.get(null)}))()"));
+        throw error;
+      }
+      await cdp.send("Target.closeTarget", { targetId: permissionId });
+      page.close();
+      ({ targetId } = await cdp.send("Target.createTarget", { url: "chrome-extension://" + extensionId + "/popup/popup.html" }));
+      page = await connect("ws://127.0.0.1:" + port + "/devtools/page/" + targetId);
+      await poll(() => evalIn(page, "Boolean(document.querySelector('#skipSeconds')?.value)"), "Chromium popup after setup");
+      const secondRule = fixture.embedRule ?? new URL("/second-local-rule", fixture.url).href;
+      await evalIn(page, addRule(secondRule), true);
+      await poll(() => evalIn(page, "chrome.storage.local.get('aniskipper.allowedSites').then(x=>x['aniskipper.allowedSites']?.includes(" + JSON.stringify(secondRule) + "))"), "Chromium direct second rule");
+      assert.equal((await cdp.send("Target.getTargets")).targetInfos.some(({url}) => /#setup(?:=|$)/.test(url)), false);
+      console.log("Chromium: one-time setup saved the pending rule; a second rule saved without another setup.");
       const fixtureTab = await cdp.send("Target.createTarget", { url: fixture.url });
       video = await connect("ws://127.0.0.1:" + port + "/devtools/page/" + fixtureTab.targetId);
       const mouse = (type, x, y, args = {}) => video.send("Input.dispatchMouseEvent", { type, x, y, ...args });
@@ -340,7 +455,7 @@ async function chromium(workspace, fixture) {
     if (process.env.ANISKIPPER_SCREENSHOT) {
       await page.send("Emulation.setDeviceMetricsOverride", { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
       await page.send("Runtime.evaluate", {
-        expression: "document.querySelector('.card').style.cssText = 'max-width: 364px; margin: 20px auto' "
+        expression: "document.querySelector('#settingsView').style.cssText = 'max-width: 364px; margin: 20px auto' "
       });
       const { data } = await page.send("Page.captureScreenshot", { format: "png" });
       await fs.writeFile(resolve(process.env.ANISKIPPER_SCREENSHOT), Buffer.from(data, "base64"));
@@ -354,6 +469,7 @@ async function chromium(workspace, fixture) {
     settings?.close();
     video?.close();
     popup?.close();
+    layoutPage?.close();
     cdp?.close();
     await stop(browser);
   }
@@ -375,7 +491,7 @@ async function chromium(workspace, fixture) {
       }
     }
   } finally {
-    fixture?.server.close();
+    fixture?.close();
     await fs.rm(workspace, { recursive: true, force: true, maxRetries: 5, retryDelay: 250 });
   }
 })().catch((error) => { console.error(error); process.exitCode = 1; });

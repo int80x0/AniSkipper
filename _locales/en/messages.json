@@ -27,10 +27,10 @@
     "message": "Button position in player"
   },
   "overlayLeft": {
-    "message": "Left"
+    "message": "Bottom left"
   },
   "overlayRight": {
-    "message": "Right"
+    "message": "Bottom right"
   },
   "buttonSkipNow": {
     "message": "Skip now"
@@ -159,7 +159,7 @@
     "message": "Frame communication failed"
   },
   "errorNoContentScripts": {
-    "message": "This page does not allow content scripts"
+    "message": "Reload this tab once. If AniSkipper still cannot connect, the browser may block extensions on this page."
   },
   "errorPageNotAllowedAddFirst": {
     "message": "Page not allowed. Add the page in AniSkipper first."
@@ -189,12 +189,42 @@
     "message": "The rule was removed, but browser access could not be revoked."
   },
   "statusSiteEnabledReload": {
-    "message": "Site enabled. Reload the page to use AniSkipper."
+    "message": "Page added. Reload this tab now to use AniSkipper."
   },
   "statusSiteRemoved": {
     "message": "Site removed."
   },
   "statusSettingsSaveFailed": {
     "message": "Could not save settings."
+  },
+  "statusNoPlayerTryEmbeds": {
+    "message": "No video player found. Complete the one-time setup to use players on other domains."
+  },
+  "permissionPageTitle": {
+    "message": "Allow AniSkipper access"
+  },
+  "permissionPagePrompt": {
+    "message": "Click Allow access to open your browser's permission dialog."
+  },
+  "permissionAllow": {
+    "message": "Allow access"
+  },
+  "permissionBack": {
+    "message": "Back to the previous tab"
+  },
+  "permissionPageSite": {
+    "message": "Allow AniSkipper to control videos on $1."
+  },
+  "statusSetupComplete": {
+    "message": "Setup complete. Open AniSkipper on a video page and add it to your list."
+  },
+  "permissionSetupHint": {
+    "message": "Allow HTTP(S) access once so embedded players work across domains. AniSkipper only runs inside pages on your list."
+  },
+  "overlayTopRight": {
+    "message": "Top right"
+  },
+  "overlayTopLeft": {
+    "message": "Top left"
   }
 }

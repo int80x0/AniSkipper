@@ -4,10 +4,16 @@
     return;
   }
 
+  // The navigation listener and popup can target the same document.
+  const instanceKey = Symbol.for("aniskipper.contentScript");
+  if (globalThis[instanceKey]) return;
+  globalThis[instanceKey] = true;
+
   const STORAGE_KEYS = {
     skipSeconds: "aniskipper.skipSeconds",
     hotkey: "aniskipper.hotkey",
     allowedSites: "aniskipper.allowedSites",
+    embeddedPlayers: "aniskipper.embeddedPlayers",
     overlaySide: "aniskipper.overlaySide"
   };
   const DEFAULT_SKIP_SECONDS = 90;
@@ -211,10 +217,7 @@
   }
 
   function normalizeOverlaySide(value) {
-    if (value === "right") {
-      return "right";
-    }
-    return DEFAULT_OVERLAY_SIDE;
+    return ["left", "right", "top-left", "top-right"].includes(value) ? value : DEFAULT_OVERLAY_SIDE;
   }
 
   function serializeHotkey(value) {
@@ -436,6 +439,7 @@
 
   function buildControl() {
     const root = document.createElement("div");
+    const reducedMotion = globalThis.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches === true;
     root.id = "aniskipper-floating-control";
     root.style.cssText = [
       "position:fixed",
@@ -443,7 +447,7 @@
       "display:none",
       "opacity:0",
       "transform:translateY(6px)",
-      "transition:opacity 140ms ease,transform 140ms ease",
+      reducedMotion ? "transition:none" : "transition:opacity 140ms ease,transform 140ms ease",
       "pointer-events:none",
       "user-select:none",
       "font-family:Inter,Segoe UI,system-ui,-apple-system,sans-serif"
@@ -456,9 +460,9 @@
       "align-items:stretch",
       "gap:4px",
       "padding:7px",
-      "border:1px solid rgba(63,63,70,0.9)",
+      "border:1px solid rgba(87,71,108,0.95)",
       "border-radius:12px",
-      "background:rgba(9,9,11,0.88)",
+      "background:rgba(21,20,28,0.96)",
       "backdrop-filter:blur(5px)",
       "box-shadow:0 10px 28px rgba(0,0,0,0.45)"
     ].join(";");
@@ -473,16 +477,28 @@
       "height:30px",
       "width:100%",
       "padding:0 11px",
-      "border:1px solid rgba(250,250,250,0.45)",
+      "border:1px solid #302c3c",
       "border-radius:8px",
-      "background:#fafafa",
-      "color:#09090b",
+      "background:#1c1a25",
+      "color:#f7f5fb",
+      "font-family:inherit",
       "font-size:12px",
+      "line-height:1",
       "font-weight:600",
       "cursor:pointer",
-      "box-shadow:0 1px 0 rgba(255,255,255,0.38) inset",
+      "outline-offset:2px",
       "pointer-events:auto"
     ].join(";");
+    button.addEventListener("mouseenter", () => { button.style.background = "#292438"; });
+    button.addEventListener("mouseleave", () => { button.style.background = "#1c1a25"; });
+    button.addEventListener("focus", () => {
+      button.style.outline = "2px solid #eee2ff";
+      applyControlVisibility();
+    });
+    button.addEventListener("blur", () => {
+      button.style.outline = "";
+      applyControlVisibility();
+    });
     button.addEventListener("click", (event) => {
       if (event.isTrusted && activeVideo) {
         void skipPrimaryVideo(skipSeconds, activeVideo).catch(() => {});
@@ -498,10 +514,10 @@
       "width:100%",
       "min-height:18px",
       "padding:2px 7px",
-      "border:1px solid rgba(63,63,70,0.95)",
+      "border:1px solid #473b57",
       "border-radius:999px",
-      "background:rgba(24,24,27,0.95)",
-      "color:#d4d4d8",
+      "background:#292438",
+      "color:#eee2ff",
       "font-size:10px",
       "font-weight:500",
       "line-height:1.4",
@@ -597,27 +613,30 @@
       fullscreenElement instanceof Element &&
       fullscreenElement.contains(video);
 
+    const topAligned = overlaySide.startsWith("top-");
+    const rightAligned = overlaySide.endsWith("right");
     if (inFullscreen) {
-      if (overlaySide === "right") {
+      if (rightAligned) {
         control.root.style.left = "auto";
         control.root.style.right = "18px";
       } else {
         control.root.style.left = "18px";
         control.root.style.right = "auto";
       }
-      control.root.style.top = "auto";
-      control.root.style.bottom = "98px";
+      control.root.style.top = topAligned ? "18px" : "auto";
+      control.root.style.bottom = topAligned ? "auto" : "98px";
       return;
     }
 
     const rect = video.getBoundingClientRect();
     const controlWidth = control.root.offsetWidth > 0 ? control.root.offsetWidth : 118;
     const controlHeight = control.root.offsetHeight > 0 ? control.root.offsetHeight : 64;
-    const xBase = overlaySide === "right" ? rect.right - controlWidth - 14 : rect.left + 14;
+    const xBase = rightAligned ? rect.right - controlWidth - 14 : rect.left + 14;
+    const yBase = topAligned ? rect.top + 14 : rect.bottom - controlHeight - 84;
     const x = Math.max(8, Math.min(window.innerWidth - controlWidth - 8, xBase));
     const y = Math.max(
       8,
-      Math.min(window.innerHeight - controlHeight - 8, rect.bottom - controlHeight - 84)
+      Math.min(window.innerHeight - controlHeight - 8, yBase)
     );
 
     control.root.style.right = "auto";
@@ -641,7 +660,7 @@
     }
 
     control.root.style.display = "block";
-    const shouldShow = isControlHovered || Date.now() < controlVisibleUntil;
+    const shouldShow = isControlHovered || document.activeElement === control.button || Date.now() < controlVisibleUntil;
     control.root.style.opacity = shouldShow ? "1" : "0";
     control.root.style.transform = shouldShow ? "translateY(0)" : "translateY(6px)";
     control.root.style.pointerEvents = shouldShow ? "auto" : "none";
@@ -895,6 +914,9 @@
           void invalidatePermission();
           changed = true;
         }
+        if (Object.prototype.hasOwnProperty.call(changes, STORAGE_KEYS.embeddedPlayers)) {
+          void invalidatePermission();
+        }
         if (Object.prototype.hasOwnProperty.call(changes, STORAGE_KEYS.overlaySide)) {
           overlaySide = normalizeOverlaySide(changes[STORAGE_KEYS.overlaySide].newValue);
           changed = true;
@@ -906,5 +928,5 @@
     }
   }
 
-  start().catch(() => {});
+  return start().catch(() => {});
 })();

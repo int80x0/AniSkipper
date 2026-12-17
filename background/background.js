@@ -6,8 +6,10 @@
 
   const STORAGE_KEYS = {
     skipSeconds: "aniskipper.skipSeconds",
-    allowedSites: "aniskipper.allowedSites"
+    allowedSites: "aniskipper.allowedSites",
+    embeddedPlayers: "aniskipper.embeddedPlayers"
   };
+  const EMBED_ORIGINS = ["http://*/*", "https://*/*"];
   const DEFAULT_SKIP_SECONDS = 90;
   const MIN_SKIP_SECONDS = 5;
   const MAX_SKIP_SECONDS = 600;
@@ -148,10 +150,11 @@
   }
 
   async function resolveSettings() {
-    const values = await storageGet([STORAGE_KEYS.skipSeconds, STORAGE_KEYS.allowedSites]);
+    const values = await storageGet([STORAGE_KEYS.skipSeconds, STORAGE_KEYS.allowedSites, STORAGE_KEYS.embeddedPlayers]);
     return {
       skipSeconds: clampSkipSeconds(values[STORAGE_KEYS.skipSeconds]),
-      allowedSites: dedupeSiteRules(values[STORAGE_KEYS.allowedSites])
+      allowedSites: dedupeSiteRules(values[STORAGE_KEYS.allowedSites]),
+      embeddedPlayers: values[STORAGE_KEYS.embeddedPlayers] === true
     };
   }
 
@@ -174,6 +177,38 @@
     }
   }
 
+  async function embeddedAccessEnabled(settings) {
+    return settings.embeddedPlayers && await api.permissions.contains({ origins: EMBED_ORIGINS });
+  }
+
+  function httpOrigin(value) {
+    try {
+      const url = new URL(value);
+      return ["http:", "https:"].includes(url.protocol) ? url.origin : null;
+    } catch {
+      return null;
+    }
+  }
+
+  async function ensureEmbeddedPlayers(tabId, settings, onlyFrame) {
+    if (!api.scripting?.executeScript || !await embeddedAccessEnabled(settings)) return;
+    const frames = await webNavigationGetAllFrames({ tabId });
+    const top = frames.find((frame) => frame.frameId === 0);
+    if (!top || !isUrlAllowed(top.url, settings.allowedSites) || !await hasSitePermission(top.url)) return;
+    const topOrigin = httpOrigin(top.url);
+    const foreign = frames.filter((frame) => frame.frameId > 0 &&
+      (onlyFrame == null || onlyFrame === frame.frameId) &&
+      httpOrigin(frame.url) && httpOrigin(frame.url) !== topOrigin &&
+      !frame.errorOccurred);
+    await Promise.allSettled(foreign.map(async (frame) => {
+      // Prefer the document, not a frame number that could have navigated.
+      const target = frame.documentId
+        ? { tabId, documentIds: [frame.documentId] }
+        : { tabId, frameIds: [frame.frameId] };
+      await callApi(api.scripting, "executeScript", { target, files: ["content/content-script.js"] });
+    }));
+  }
+
   async function resolveFrameAccess(sender) {
     const topUrl = sender?.tab?.url;
     const frameUrl = sender?.url ?? (sender?.frameId === 0 ? topUrl : null);
@@ -181,10 +216,12 @@
     if (!isUrlAllowed(topUrl, settings.allowedSites) || !await hasSitePermission(topUrl)) {
       return { ok: true, allowed: false };
     }
-    const sameOrigin = typeof frameUrl === "string" && new URL(frameUrl).origin === new URL(topUrl).origin;
+    const frameOrigin = httpOrigin(frameUrl);
+    const sameOrigin = frameOrigin !== null && frameOrigin === httpOrigin(topUrl);
+    const embedded = sender?.frameId > 0 && frameOrigin !== null && await embeddedAccessEnabled(settings);
     return {
       ok: true,
-      allowed: (sameOrigin || isUrlAllowed(frameUrl, settings.allowedSites)) && await hasSitePermission(frameUrl)
+      allowed: (sameOrigin || isUrlAllowed(frameUrl, settings.allowedSites) || embedded) && await hasSitePermission(frameUrl)
     };
   }
   async function getActiveTabState() {
@@ -258,12 +295,14 @@
       };
     }
 
+    await ensureEmbeddedPlayers(state.tabId, state.settings).catch(() => {});
     const responses = await collectFrameResponses(state.tabId, { type: "ANISKIPPER_PING" });
     const successful = responses.filter((entry) => entry.response?.ok);
 
     if (successful.length === 0) {
       return {
         ok: false,
+        needsReload: true,
         error: t("errorNoContentScripts")
       };
     }
@@ -288,6 +327,7 @@
       };
     }
 
+    await ensureEmbeddedPlayers(state.tabId, state.settings).catch(() => {});
     const seconds = clampSkipSeconds(customSeconds ?? state.settings.skipSeconds);
     const responses = await collectFrameResponses(state.tabId, { type: "ANISKIPPER_PING", seconds });
     const candidates = responses.filter(({ response }) =>
@@ -312,7 +352,18 @@
     }
   }
 
-  api.webNavigation?.onHistoryStateUpdated?.addListener(notifyTopNavigation);
+  function refreshEmbeddedAfterNavigation({ tabId, frameId }) {
+    if (!Number.isInteger(tabId) || !Number.isInteger(frameId)) return;
+    void resolveSettings().then((settings) =>
+      ensureEmbeddedPlayers(tabId, settings, frameId === 0 ? undefined : frameId)
+    ).catch(() => {});
+  }
+
+  api.webNavigation?.onDOMContentLoaded?.addListener(refreshEmbeddedAfterNavigation);
+  api.webNavigation?.onHistoryStateUpdated?.addListener((details) => {
+    notifyTopNavigation(details);
+    if (details.frameId === 0) refreshEmbeddedAfterNavigation(details);
+  });
 
   api.runtime.onMessage.addListener((message, sender, sendResponse) => {
     if (!message || typeof message !== "object") {

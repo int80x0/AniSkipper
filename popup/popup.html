@@ -7,7 +7,14 @@
     <link rel="stylesheet" href="./popup.css" />
   </head>
   <body>
-    <main class="card">
+    <main id="permissionView" class="card permission-view" hidden>
+      <h1 class="title" data-i18n="permissionPageTitle">Allow AniSkipper access</h1>
+      <p class="subtitle" id="permissionDetails"></p>
+      <p class="status" id="permissionStatus" role="status" aria-atomic="true" data-i18n="permissionPagePrompt">Click Allow access to open your browser's permission dialog.</p>
+      <button id="permissionAccept" class="primary wide" type="button" data-i18n="permissionAllow">Allow access</button>
+      <button id="permissionClose" class="secondary wide" type="button" data-i18n="permissionBack">Back to the previous tab</button>
+    </main>
+    <main id="settingsView" class="card">
       <header class="brand">
         <div class="brand-text">
           <h1 class="title">AniSkipper</h1>
@@ -20,7 +27,7 @@
           rel="noopener noreferrer"
           aria-label="AniSkipper repository"
         >
-          <img class="brand-logo" src="../icons/icon-32.png" alt="AniSkipper logo" data-i18n-alt="popupLogoAlt" />
+          <img class="brand-logo" src="../icons/icon-96.png" alt="AniSkipper logo" data-i18n-alt="popupLogoAlt" />
         </a>
       </header>
       <p id="status" class="status" role="status" aria-atomic="true" data-i18n="popupStatusLoading">Loading status...</p>
@@ -34,8 +41,10 @@
         <label class="field">
           <span class="label" data-i18n="labelButtonPosition">Button position in player</span>
           <select id="overlaySide">
-            <option value="left" data-i18n="overlayLeft">Left</option>
-            <option value="right" data-i18n="overlayRight">Right</option>
+            <option value="left" data-i18n="overlayLeft">Bottom left</option>
+            <option value="right" data-i18n="overlayRight">Bottom right</option>
+            <option value="top-left" data-i18n="overlayTopLeft">Top left</option>
+            <option value="top-right" data-i18n="overlayTopRight">Top right</option>
           </select>
         </label>
         <button id="skipNow" class="primary" type="button" data-i18n="buttonSkipNow">Skip now</button>

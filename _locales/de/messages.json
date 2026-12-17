@@ -27,10 +27,10 @@
     "message": "Button-Position im Player"
   },
   "overlayLeft": {
-    "message": "Links"
+    "message": "Unten links"
   },
   "overlayRight": {
-    "message": "Rechts"
+    "message": "Unten rechts"
   },
   "buttonSkipNow": {
     "message": "Jetzt skippen"
@@ -159,7 +159,7 @@
     "message": "Frame-Kommunikation fehlgeschlagen"
   },
   "errorNoContentScripts": {
-    "message": "Seite unterstützt keine Content-Skripte"
+    "message": "Lade diesen Tab einmal neu. Wenn AniSkipper danach keine Verbindung hat, blockiert der Browser auf dieser Seite möglicherweise Erweiterungen."
   },
   "errorPageNotAllowedAddFirst": {
     "message": "Seite nicht erlaubt. Füge die Seite zuerst in AniSkipper hinzu."
@@ -189,12 +189,42 @@
     "message": "Die Regel wurde entfernt, aber der Browserzugriff konnte nicht entzogen werden."
   },
   "statusSiteEnabledReload": {
-    "message": "Website freigeschaltet. Lade die Seite neu, um AniSkipper zu nutzen."
+    "message": "Seite hinzugefügt. Lade diesen Tab jetzt neu, um AniSkipper zu nutzen."
   },
   "statusSiteRemoved": {
     "message": "Website entfernt."
   },
   "statusSettingsSaveFailed": {
     "message": "Die Einstellungen konnten nicht gespeichert werden."
+  },
+  "statusNoPlayerTryEmbeds": {
+    "message": "Kein Videoplayer gefunden. Schließe die einmalige Einrichtung ab, damit Player auf anderen Domains funktionieren."
+  },
+  "permissionPageTitle": {
+    "message": "AniSkipper-Zugriff erlauben"
+  },
+  "permissionPagePrompt": {
+    "message": "Klicke auf Zugriff erlauben, um die Browser-Abfrage zu öffnen."
+  },
+  "permissionAllow": {
+    "message": "Zugriff erlauben"
+  },
+  "permissionBack": {
+    "message": "Zurück zum vorherigen Tab"
+  },
+  "permissionPageSite": {
+    "message": "Erlaube AniSkipper, Videos auf $1 zu steuern."
+  },
+  "statusSetupComplete": {
+    "message": "Einrichtung abgeschlossen. Öffne AniSkipper auf einer Videoseite und füge sie deiner Liste hinzu."
+  },
+  "permissionSetupHint": {
+    "message": "Erlaube einmalig den Zugriff auf HTTP(S)-Websites, damit eingebettete Player auch auf wechselnden Domains funktionieren. AniSkipper wird nur auf Seiten deiner Liste aktiv."
+  },
+  "overlayTopRight": {
+    "message": "Oben rechts"
+  },
+  "overlayTopLeft": {
+    "message": "Oben links"
   }
 }
